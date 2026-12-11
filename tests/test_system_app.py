@@ -1,0 +1,693 @@
+import io
+import json
+import sqlite3
+from pathlib import Path
+
+from PIL import Image as PILImage
+
+import openpyxl
+import pytest
+from openpyxl import Workbook, load_workbook
+from openpyxl.drawing.image import Image as XLImage
+
+import app
+from modules.change_tracking import ensure_tracking_schema, import_spreadsheet
+
+
+_png_buffer = io.BytesIO()
+PILImage.new("RGBA", (1, 1), (255, 0, 0, 255)).save(_png_buffer, format="PNG")
+PNG_BYTES = _png_buffer.getvalue()
+
+
+@pytest.fixture
+def isolated_app(tmp_path, monkeypatch):
+    db_path = tmp_path / "test.db"
+    import_dir = tmp_path / "import"
+    markbook_dir = import_dir / "markbook"
+    msforms_dir = import_dir / "msforms"
+    processed_dir = markbook_dir / "processed"
+    export_path = tmp_path / "export.xlsx"
+    class_export_path = tmp_path / "classes.xlsx"
+
+    monkeypatch.setattr(app, "DB_PATH", db_path)
+    monkeypatch.setattr(app, "IMPORT_DIR", import_dir)
+    monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", markbook_dir)
+    monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", msforms_dir)
+    monkeypatch.setattr(app, "PROCESSED_DIR", processed_dir)
+    monkeypatch.setattr(app, "DEFAULT_EXPORT_FILE", export_path)
+    monkeypatch.setattr(app, "CLASS_EXPORT_FILE", class_export_path)
+
+    app.ensure_database()
+    yield {
+        "tmp": tmp_path,
+        "db": db_path,
+        "import": import_dir,
+        "markbook": markbook_dir,
+        "msforms": msforms_dir,
+        "processed": processed_dir,
+        "export": export_path,
+        "class_export": class_export_path,
+    }
+
+
+def create_workbook(path: Path, rows, sheet_name="10A", with_image=False):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = sheet_name
+    sheet.append(["SchoolID", "Name", "Date", "Photo"])
+    for row in rows:
+        sheet.append([row["SchoolID"], row["Name"], row.get("Date", "2026-12-02"), None])
+    if with_image:
+        image = XLImage(io.BytesIO(PNG_BYTES))
+        sheet.add_image(image, "D2")
+    workbook.save(path)
+
+
+def test_database_initialisation_validation_clear_and_count(isolated_app):
+    db = isolated_app["db"]
+    assert app.count_rows() == 0
+    app.validate_database_structure()
+
+    connection = sqlite3.connect(db)
+    ensure_tracking_schema(connection)
+    connection.execute(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("123", "10A", "DFB", "2026-12-02", "CREATE", "test.xlsx", "10A", 2, '{"Name":"Alice"}', "2026-12-02T00:00:00Z"),
+    )
+    connection.commit()
+    connection.close()
+
+    assert app.count_rows() == 1
+    app.clear_database()
+    assert app.count_rows() == 0
+
+
+def test_header_discovery_cleaning_and_json_safe():
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append([None, "School ID", "Student Name"])
+    sheet.append([None, "SchoolID", "Name"])
+
+    header_row, headers = app.find_header_row_and_columns(sheet)
+    assert header_row == 2
+    assert headers == ["column_1", "SchoolID", "Name"]
+
+    assert app.clean_header("", 2, set()) == "column_2"
+    assert app.clean_header("Name", 3, {"Name"}) == "Name_2"
+    assert app.json_safe(Path("x")) == Path("x")
+
+
+def test_workbook_import_create_preview_and_apply(isolated_app):
+    workbook_path = isolated_app["tmp"] / "students.xlsx"
+    create_workbook(workbook_path, [{"SchoolID": "123", "Name": "Alice"}])
+
+    preview = app.import_workbook(workbook_path, "DFB", dry_run=True)
+    assert preview["created"] == 1
+    assert app.count_rows() == 0
+
+    result = app.import_workbook(workbook_path, "DFB")
+    assert result["created"] == 1
+    assert app.count_rows() == 1
+
+    connection = sqlite3.connect(isolated_app["db"])
+    record = connection.execute(
+        "SELECT school_id, teachers_name, classname, row_data_json FROM markbook_rows"
+    ).fetchone()
+    connection.close()
+    assert record[:3] == ("123", "DFB", "10A")
+    assert json.loads(record[3])["Name"] == "Alice"
+
+
+def test_workbook_import_persists_embedded_image(isolated_app):
+    workbook_path = isolated_app["tmp"] / "images.xlsx"
+    create_workbook(workbook_path, [{"SchoolID": "123", "Name": "Alice"}], with_image=True)
+
+    app.import_workbook(workbook_path, "DFB")
+
+    connection = sqlite3.connect(isolated_app["db"])
+    row = connection.execute(
+        "SELECT image_data, image_mime_type, image_filename, image_sha256 FROM markbook_rows"
+    ).fetchone()
+    connection.close()
+
+    assert row[0] == PNG_BYTES
+    assert row[1] == "image/png"
+    assert row[2] == "10A_123.png"
+    assert len(row[3]) == 64
+
+
+def test_import_update_restore_delete_and_batch_history(isolated_app):
+    connection = sqlite3.connect(isolated_app["db"])
+    ensure_tracking_schema(connection)
+    result = import_spreadsheet(
+        connection,
+        "initial.xlsx",
+        [{"TeacherCode": "DFB", "StudentPK": "123", "ClassName": "10A", "Name": "Alice"}],
+    )
+    assert result["created"] == 1
+
+    result = import_spreadsheet(
+        connection,
+        "update.xlsx",
+        [{"TeacherCode": "DFB", "StudentPK": "123", "ClassName": "10A", "Name": "Alicia"}],
+    )
+    assert result["updated"] == 1
+
+    result = import_spreadsheet(
+        connection,
+        "delete.xlsx",
+        [{"TeacherCode": "DFB", "StudentPK": "999", "ClassName": "10A", "Name": "Nobody"}],
+        delete_scope="teacher", force=True,
+    )
+    assert result["deleted"] == 1
+
+    result = import_spreadsheet(
+        connection,
+        "restore.xlsx",
+        [{"TeacherCode": "DFB", "StudentPK": "123", "ClassName": "10A", "Name": "Alicia"}],
+        force=True,
+    )
+    assert result["updated"] == 1
+
+    batch_count = connection.execute("SELECT COUNT(*) FROM import_batches").fetchone()[0]
+    event_count = connection.execute("SELECT COUNT(*) FROM student_events").fetchone()[0]
+    connection.close()
+
+    assert batch_count == 4
+    assert event_count == 6
+
+
+def test_image_unchanged_row_update_is_saved(isolated_app):
+    image_bytes = b"\xff\xd8\xffjpeg-data"
+    result = app.ensure_database()
+    result.execute(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, image_data, image_mime_type, image_filename, image_sha256, imported_at, row_hash) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("123", "10A", "DFB", "2026-12-02", "CREATE", "seed.xlsx", "10A", 2,
+         '{"Name":"Alice"}', None, None, None, None, "2026-12-02T00:00:00Z", "seed-hash"),
+    )
+    result.commit()
+    result.close()
+
+    connection = sqlite3.connect(isolated_app["db"])
+    ensure_tracking_schema(connection)
+    payload = {"TeacherCode": "DFB", "StudentPK": "123", "ClassName": "10A", "Name": "Alice",
+               "image_data": image_bytes, "image_mime_type": "image/jpeg",
+               "image_filename": "10A_123.jpg", "image_sha256": "hash"}
+    import_spreadsheet(connection, "image.xlsx", [payload])
+    connection.close()
+
+    connection = sqlite3.connect(isolated_app["db"])
+    stored = connection.execute(
+        "SELECT image_data, image_mime_type, image_filename, image_sha256 FROM markbook_rows"
+    ).fetchone()
+    connection.close()
+    assert stored == (image_bytes, "image/jpeg", "10A_123.jpg", "hash")
+
+
+def test_export_all_rows_and_per_class_with_images(isolated_app):
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.execute(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, image_data, image_mime_type, image_filename, image_sha256, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("123", "10A", "DFB", "2026-12-02", "CREATE", "test.xlsx", "10A", 2,
+         '{"Name":"Alice"}', PNG_BYTES, "image/png", "10A_123.png", "hash", "2026-12-02T00:00:00Z"),
+    )
+    connection.commit()
+    connection.close()
+
+    app.export_all_rows(isolated_app["export"])
+    app.export_by_class(isolated_app["class_export"])
+
+    all_workbook = load_workbook(isolated_app["export"])
+    all_sheet = all_workbook["Markbook"]
+    assert all_sheet.max_row == 2
+    headers = [all_sheet.cell(row=1, column=column).value for column in range(1, all_sheet.max_column + 1)]
+    assert "Photo" in headers
+
+    class_workbook = load_workbook(isolated_app["class_export"])
+    assert "10A" in class_workbook.sheetnames
+    assert class_workbook["10A"]["A2"].value == 1
+
+
+def test_export_empty_database(isolated_app, capsys):
+    app.export_all_rows(isolated_app["export"])
+    app.export_by_class(isolated_app["class_export"])
+    output = capsys.readouterr().out
+    assert "No rows in database to export." in output
+
+
+def test_import_subfolders_are_created(isolated_app):
+    app.ensure_import_folders()
+    assert isolated_app["markbook"].is_dir()
+    assert isolated_app["msforms"].is_dir()
+
+
+def test_pending_folder_processing_cancel_and_dev_move(isolated_app, monkeypatch, capsys):
+    app.ensure_import_folders()
+    workbook_path = isolated_app["markbook"] / "pending.xlsx"
+    create_workbook(workbook_path, [{"SchoolID": "123", "Name": "Alice"}])
+
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    app.import_selected_workbooks()
+    assert workbook_path.exists()
+
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    monkeypatch.setattr(app, "DEV", True)
+    answers = iter(["1", "n"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    app.import_selected_workbooks()
+
+    assert workbook_path.exists()
+    assert app.count_rows() == 1
+
+
+def test_pending_folder_empty(isolated_app, monkeypatch, capsys):
+    app.ensure_import_folders()
+    app.import_selected_workbooks()
+    assert "No Excel files waiting" in capsys.readouterr().out
+
+
+def test_record_and_batch_history(isolated_app, capsys):
+    connection = sqlite3.connect(isolated_app["db"])
+    ensure_tracking_schema(connection)
+    result = import_spreadsheet(
+        connection,
+        "history.xlsx",
+        [{"TeacherCode": "DFB", "StudentPK": "123", "ClassName": "10A", "Name": "Alice"}],
+    )
+    batch_id = result["batch_id"]
+    connection.close()
+
+    app.show_record_history("123", "DFB", "10A")
+    app.show_batch_history(batch_id)
+    output = capsys.readouterr().out
+    assert "CREATE" in output
+    assert "batch" in output
+
+
+def test_mark_student_delete_via_database_flow(isolated_app):
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.execute(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("123", "10A", "DFB", "2026-12-02", "CREATE", "test.xlsx", "10A", 2, '{"Name":"Alice"}', "2026-12-02T00:00:00Z"),
+    )
+    connection.commit()
+    connection.close()
+
+    connection = sqlite3.connect(isolated_app["db"])
+    cursor = connection.execute(
+        "UPDATE markbook_rows SET deleted_at=?, status='DELETE' WHERE school_id=? AND teachers_name=? AND classname=?",
+        ("2026-12-02T00:00:00Z", "123", "DFB", "10A"),
+    )
+    connection.commit()
+    status = connection.execute("SELECT status, deleted_at FROM markbook_rows").fetchone()
+    connection.close()
+
+    assert cursor.rowcount == 1
+    assert status[0] == "DELETE"
+
+
+def test_config_toggle_and_save(isolated_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(app, "CONFIG", {"DEV": False, "DEBUG": False})
+    monkeypatch.setattr("builtins.input", lambda prompt: "on")
+
+    app.set_config_flag("DEV")
+
+    saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert saved["DEV"] is True
+
+
+def test_main_menu_contains_all_merged_workflows(isolated_app, monkeypatch, capsys):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
+    monkeypatch.setattr("builtins.input", lambda prompt: "q")
+
+    app.menu()
+
+    output = capsys.readouterr().out
+    assert "Markbook SQLite Menu — Teacher: MZP" in output
+    assert "1. Import a Microsoft Forms test" in output
+    assert "2. Import a custom Excel test" in output
+    assert "3. Generate combined Microsoft Forms Excel report" in output
+    assert "4. Export student and test data to Excel" in output
+    assert "5. Configuration" in output
+    assert "6. Change active teacher" in output
+    assert "q. Exit" in output
+
+
+def test_test_data_processing_submenu_contains_legacy_options(isolated_app, monkeypatch, capsys):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
+    monkeypatch.setattr("builtins.input", lambda prompt: "q")
+
+    app.test_data_processing_menu()
+
+    output = capsys.readouterr().out
+    assert "Test Data Import and Processing — Teacher: MZP" in output
+    assert "1. Import markbook/workbook as active teacher" in output
+    assert "2. Change active teacher" in output
+    assert "3. Configuration" in output
+    assert "4. Export student and test data to Excel" in output
+    assert "q. Back" in output
+
+
+def test_menu_exit_and_error_handling(isolated_app, monkeypatch, capsys):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
+    answers = iter(["1", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    app.menu()
+
+    output = capsys.readouterr().out
+    assert "=== Select Teacher ===" in output
+    assert "Markbook SQLite Menu — Teacher: DFB" in output
+    assert "Goodbye." in output
+
+
+def test_invalid_database_structure_and_missing_file(isolated_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "missing.db")
+    with pytest.raises(FileExistsError):
+        app.validate_database_structure()
+
+    with pytest.raises(FileNotFoundError):
+        app.import_workbook(tmp_path / "does-not-exist.xlsx", "DFB")
+
+
+def test_purge_deleted_rows_only(isolated_app):
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.executemany(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("123", "10A", "DFB", "2026-12-02", "DELETE", "test.xlsx", "10A", 2, '{"Name":"Alice"}', "2026-12-02T00:00:00Z"),
+            ("456", "10A", "DFB", "2026-12-02", "CREATE", "test.xlsx", "10A", 3, '{"Name":"Bob"}', "2026-12-02T00:00:00Z"),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    purged = app.purge_deleted_rows()
+
+    connection = sqlite3.connect(isolated_app["db"])
+    remaining = connection.execute("SELECT school_id, status FROM markbook_rows").fetchall()
+    connection.close()
+
+    assert purged == 1
+    assert remaining == [("456", "CREATE")]
+
+
+def test_purge_menu_requires_confirmation(isolated_app, monkeypatch, capsys):
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.execute(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("123", "10A", "DFB", "2026-12-02", "DELETE", "test.xlsx", "10A", 2, '{"Name":"Alice"}', "2026-12-02T00:00:00Z"),
+    )
+    connection.commit()
+    connection.close()
+
+    answers = iter(["7", "n", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    app.config_menu()
+
+    connection = sqlite3.connect(isolated_app["db"])
+    remaining = connection.execute("SELECT COUNT(*) FROM markbook_rows").fetchone()[0]
+    connection.close()
+
+    assert remaining == 1
+    assert "Purge cancelled." in capsys.readouterr().out
+
+
+def test_reset_update_statuses_to_create_is_teacher_scoped(isolated_app, monkeypatch):
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.executemany(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("123", "10A", "DFB", "2026-12-02", "UPDATE", "test.xlsx", "10A", 2, '{"Name":"Alice"}', "2026-12-02T00:00:00Z"),
+            ("456", "10A", "MZP", "2026-12-02", "UPDATE", "test.xlsx", "10A", 3, '{"Name":"Bob"}', "2026-12-02T00:00:00Z"),
+            ("789", "10A", "DFB", "2026-12-02", "DELETE", "test.xlsx", "10A", 4, '{"Name":"Carol"}', "2026-12-02T00:00:00Z"),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    reset_count = app.reset_update_statuses_to_create()
+
+    connection = sqlite3.connect(isolated_app["db"])
+    statuses = connection.execute(
+        "SELECT school_id, status FROM markbook_rows ORDER BY school_id"
+    ).fetchall()
+    connection.close()
+
+    assert reset_count == 1
+    assert statuses == [("123", "CREATE"), ("456", "UPDATE"), ("789", "DELETE")]
+
+
+def test_reset_status_menu_requires_confirmation(isolated_app, monkeypatch, capsys):
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.execute(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("123", "10A", "DFB", "2026-12-02", "UPDATE", "test.xlsx", "10A", 2, '{"Name":"Alice"}', "2026-12-02T00:00:00Z"),
+    )
+    connection.commit()
+    connection.close()
+
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    answers = iter(["8", "n", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    app.config_menu()
+
+    connection = sqlite3.connect(isolated_app["db"])
+    status = connection.execute("SELECT status FROM markbook_rows").fetchone()[0]
+    connection.close()
+
+    assert status == "UPDATE"
+    assert "Status reset cancelled." in capsys.readouterr().out
+
+
+def test_teacher_export_filename_contains_active_teacher(isolated_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+
+    all_export = app.teacher_export_filename(Path("ExportedMarkbook.xlsx"))
+    class_export = app.teacher_export_filename(Path("ClassExports.xlsx"))
+
+    assert all_export.name == "ExportedMarkbook_DFB.xlsx"
+    assert class_export.name == "ClassExports_DFB.xlsx"
+
+
+def test_export_menu_prompts_for_target_and_routes(isolated_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    target = tmp_path / "custom_DFB.xlsx"
+    calls = []
+
+    answers = iter(["1", str(target), "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    monkeypatch.setattr(app, "export_all_rows", lambda output_path: calls.append(output_path))
+
+    app.export_menu()
+
+    assert calls == [target]
+
+
+def test_export_all_rows_is_teacher_scoped(isolated_app, monkeypatch):
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.executemany(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("123", "10A", "DFB", "2026-12-02", "CREATE", "test.xlsx", "10A", 2, '{"Name":"Alice"}', "2026-12-02T00:00:00Z"),
+            ("456", "10A", "MZP", "2026-12-02", "CREATE", "test.xlsx", "10A", 3, '{"Name":"Bob"}', "2026-12-02T00:00:00Z"),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    target = isolated_app["tmp"] / "DFB_export.xlsx"
+    app.export_all_rows(target)
+
+    workbook = load_workbook(target)
+    sheet = workbook["Markbook"]
+    headers = [sheet.cell(row=1, column=column).value for column in range(1, sheet.max_column + 1)]
+    school_id_column = headers.index("school_id") + 1
+
+    assert sheet.max_row == 2
+    assert sheet.cell(row=2, column=school_id_column).value == "123"
+
+
+def test_all_teachers_export_filename_and_unfiltered_rows(isolated_app, monkeypatch):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+
+    all_default = app.all_teachers_export_filename(Path("ExportedMarkbook.xlsx"))
+    assert all_default.name == "ExportedMarkbook_ALL.xlsx"
+
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.executemany(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("123", "10A", "DFB", "2026-12-02", "CREATE", "test.xlsx", "10A", 2, '{"Name":"Alice"}', "2026-12-02T00:00:00Z"),
+            ("456", "10A", "MZP", "2026-12-02", "CREATE", "test.xlsx", "10A", 3, '{"Name":"Bob"}', "2026-12-02T00:00:00Z"),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    target = isolated_app["tmp"] / "all_teachers.xlsx"
+    app.export_all_rows(target, all_teachers=True)
+
+    workbook = load_workbook(target)
+    sheet = workbook["Markbook"]
+    assert sheet.max_row == 3
+
+
+def test_import_process_instructions_load_and_apply(monkeypatch):
+    instructions = app.load_import_instructions()
+    assert instructions["header_marker"] == "SchoolID"
+
+    monkeypatch.setattr(app, "IMPORT_INSTRUCTIONS", {
+        "header_marker": "SchoolID",
+        "skip_sheets": [],
+        "default": {
+            "header_row": 1,
+            "remove_top_rows": 0,
+            "remove_leading_columns": 1,
+            "remove_rows": [],
+            "remove_columns": [],
+            "remove_columns_by_name": ["Photo"],
+            "remove_blank_rows": True,
+            "skip_blank_school_ids": True,
+        },
+        "sheets": {},
+    })
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "10A"
+    sheet.append(["Remove", "SchoolID", "Name", "Photo"])
+    sheet.append(["X", "123", "Alice", "photo"])
+    sheet.append(["X", None, None, None])
+
+    header_row, headers = app.apply_import_instructions(sheet, "10A")
+
+    assert header_row == 1
+    assert "SchoolID" in headers
+    assert "Photo" not in headers
+    assert sheet.max_column == 2
+
+
+def test_importtest_workbook_full_lifecycle(isolated_app, tmp_path):
+    fixture_path = Path(__file__).with_name("ImportTest.xlsx")
+    original_bytes = fixture_path.read_bytes()
+
+    create_path = tmp_path / "ImportTest_create.xlsx"
+    update_path = tmp_path / "ImportTest_update.xlsx"
+    delete_path = tmp_path / "ImportTest_delete.xlsx"
+
+    try:
+        create_path.write_bytes(original_bytes)
+
+        created = app.import_workbook(create_path, "DFB")
+        assert created["created"] == 3
+
+        connection = sqlite3.connect(isolated_app["db"])
+        rows = connection.execute(
+            "SELECT school_id, status, image_filename FROM markbook_rows ORDER BY school_id"
+        ).fetchall()
+        event_actions = connection.execute(
+            "SELECT action FROM student_events ORDER BY id"
+        ).fetchall()
+        connection.close()
+
+        assert len(rows) == 3
+        assert {row[1] for row in rows} == {"CREATE"}
+        assert all(row[2] for row in rows)
+        assert [action[0] for action in event_actions] == ["create", "create", "create"]
+
+        update_workbook = load_workbook(create_path)
+        update_sheet = update_workbook["TEST1"]
+        update_sheet["E6"] = "Abramson-UPDATED"
+        update_workbook.save(update_path)
+
+        updated = app.import_workbook(update_path, "DFB")
+        assert updated["updated"] == 1
+
+        connection = sqlite3.connect(isolated_app["db"])
+        updated_row = connection.execute(
+            "SELECT status, row_data_json FROM markbook_rows WHERE school_id=?",
+            ("0916087344530",),
+        ).fetchone()
+        event_actions = connection.execute(
+            "SELECT action FROM student_events ORDER BY id"
+        ).fetchall()
+        connection.close()
+
+        assert updated_row[0] == "UPDATE"
+        assert json.loads(updated_row[1])["Surname"] == "Abramson-UPDATED"
+        assert [action[0] for action in event_actions][-1] == "update"
+
+        delete_workbook = load_workbook(create_path)
+        for sheet in delete_workbook.worksheets:
+            header_row, headers = app.find_header_row_and_columns(sheet)
+            school_id_column = headers.index("SchoolID") + 1
+            for row_number in range(header_row + 1, sheet.max_row + 1):
+                sheet.cell(row=row_number, column=school_id_column).value = None
+        delete_workbook.save(delete_path)
+
+        deleted = app.import_workbook(
+            delete_path,
+            "DFB",
+            delete_scope="all",
+            force=True,
+        )
+        assert deleted["deleted"] == 3
+
+        connection = sqlite3.connect(isolated_app["db"])
+        deleted_rows = connection.execute(
+            "SELECT status, deleted_at FROM markbook_rows ORDER BY school_id"
+        ).fetchall()
+        event_actions = connection.execute(
+            "SELECT action FROM student_events ORDER BY id"
+        ).fetchall()
+        connection.close()
+
+        assert len(deleted_rows) == 3
+        assert {row[0] for row in deleted_rows} == {"DELETE"}
+        assert all(row[1] for row in deleted_rows)
+        assert [action[0] for action in event_actions][-3:] == ["delete", "delete", "delete"]
+
+        restored = app.import_workbook(create_path, "DFB")
+        assert restored["updated"] == 3
+
+        connection = sqlite3.connect(isolated_app["db"])
+        restored_rows = connection.execute(
+            "SELECT status, deleted_at FROM markbook_rows ORDER BY school_id"
+        ).fetchall()
+        event_actions = connection.execute(
+            "SELECT action FROM student_events ORDER BY id"
+        ).fetchall()
+        connection.close()
+
+        assert {row[0] for row in restored_rows} == {"RESTORE"}
+        assert all(row[1] is None for row in restored_rows)
+        assert [action[0] for action in event_actions][-3:] == ["restore", "restore", "restore"]
+
+    finally:
+        fixture_path.write_bytes(original_bytes)

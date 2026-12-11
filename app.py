@@ -1,0 +1,1641 @@
+"""Markbook database workflow.
+
+This app combines the original numbered scripts into a single menu-driven
+SQLite workflow.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import mimetypes
+import re
+import shutil
+import sqlite3
+import tempfile
+from collections import Counter, defaultdict
+from datetime import UTC, date, datetime, time
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import xlsxwriter
+from openpyxl import load_workbook
+
+from modules.change_tracking import (
+    backfill_row_hashes,
+    compound_key,
+    diff_rows,
+    ensure_tracking_schema,
+    normalize_row,
+    row_hash as calculate_row_hash,
+    validate_incoming_rows,
+    import_spreadsheet as tracking_import_spreadsheet,
+)
+
+APP_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = APP_DIR / "config" / "config.json"
+IMPORT_INSTRUCTIONS_PATH = APP_DIR / "config" / "import_process_instructions.json"
+
+
+def load_config() -> dict[str, Any]:
+    if not CONFIG_PATH.exists():
+        raise FileNotFoundError(f"Configuration file not found: {CONFIG_PATH}")
+
+    with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
+        config = json.load(config_file)
+
+    if not isinstance(config, dict):
+        raise ValueError(f"Configuration must contain a JSON object: {CONFIG_PATH}")
+    return config
+
+
+CONFIG = load_config()
+DEV = CONFIG.get("DEV", False)
+if not isinstance(DEV, bool):
+    raise ValueError("Configuration value 'DEV' must be a boolean")
+DEBUG = CONFIG.get("DEBUG", False)
+if not isinstance(DEBUG, bool):
+    raise ValueError("Configuration value 'DEBUG' must be a boolean")
+
+VALID_TEACHER_NAMES = CONFIG.get("teacher_names", [])
+if not isinstance(VALID_TEACHER_NAMES, list) or not all(
+    isinstance(name, str) and name.strip() for name in VALID_TEACHER_NAMES
+):
+    raise ValueError("Configuration value 'teacher_names' must be a list of names")
+if not VALID_TEACHER_NAMES:
+    raise ValueError("Configuration value 'teacher_names' must contain at least one name")
+
+
+def debug_print(message: str) -> None:
+    if DEBUG:
+        print(f"[DEBUG] {message}")
+
+
+def configured_path(key: str, default: str) -> Path:
+    value = CONFIG.get(key, default)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Configuration value '{key}' must be a non-empty string")
+    path = Path(value)
+    return path if path.is_absolute() else APP_DIR / path
+
+
+DB_PATH = configured_path("database", "markbook.db")
+DB_PATH = configured_path("markbook_database", str(DB_PATH))
+MASTER_SPREADSHEET = configured_path("master_spreadsheet", "master.xlsx")
+FORMS_FOLDER = configured_path("forms_folder", "ms_forms_data")
+FORMS_PROCESSED_FOLDER = configured_path("processed_folder", "import/msforms/processed")
+DEFAULT_IMPORT_FILE = configured_path("default_import_file", "MarkbookIN.xlsx")
+DEFAULT_EXPORT_FILE = configured_path("default_export_file", "ExportedMarkbook.xlsx")
+CLASS_EXPORT_FILE = configured_path("class_export_file", "ClassExports.xlsx")
+ARCHIVE_DIR = configured_path("archive_dir", "Archive")
+IMPORT_DIR = configured_path("import_dir", "import")
+MARKBOOK_IMPORT_DIR = IMPORT_DIR / "markbook"
+MSFORMS_IMPORT_DIR = FORMS_FOLDER
+PROCESSED_DIR = FORMS_PROCESSED_FOLDER
+REQUIRED_DB_COLUMNS = {
+    "id",
+    "school_id",
+    "classname",
+    "teachers_name",
+    "record_date",
+    "source_workbook",
+    "source_sheet",
+    "source_row",
+    "row_data_json",
+    "image_data",
+    "image_mime_type",
+    "image_filename",
+    "image_sha256",
+    "imported_at",
+    "status",
+    "row_hash",
+    "deleted_at",
+    "first_seen_at",
+    "last_updated_at",
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_info (
+    schema_version INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS markbook_rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    school_id TEXT,
+    classname TEXT,
+    teachers_name TEXT,
+    record_date TEXT,
+    status TEXT NOT NULL DEFAULT 'CREATE',
+    source_workbook TEXT NOT NULL,
+    source_sheet TEXT NOT NULL,
+    source_row INTEGER NOT NULL,
+    row_data_json TEXT NOT NULL,
+    image_data BLOB,
+    image_mime_type TEXT,
+    image_filename TEXT,
+    image_sha256 TEXT,
+    imported_at TEXT NOT NULL,
+    UNIQUE(source_workbook, source_sheet, source_row, record_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_markbook_school_id
+    ON markbook_rows(school_id);
+
+CREATE INDEX IF NOT EXISTS idx_markbook_classname
+    ON markbook_rows(classname);
+
+CREATE INDEX IF NOT EXISTS idx_markbook_record_date
+    ON markbook_rows(record_date);
+
+CREATE INDEX IF NOT EXISTS idx_markbook_teacher_school
+    ON markbook_rows(teachers_name, school_id);
+"""
+
+
+def validate_database_structure() -> None:
+    debug_print(f"Validating database structure: {DB_PATH}")
+    if not DB_PATH.exists():
+        raise FileExistsError(f"Database does not exist: {DB_PATH}")
+
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        if "markbook_rows" not in tables:
+            raise RuntimeError("Database is missing required table: markbook_rows")
+
+        actual_columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(markbook_rows)")
+        }
+        missing_columns = sorted(REQUIRED_DB_COLUMNS - actual_columns)
+        if missing_columns:
+            raise RuntimeError(
+                "Database is missing required columns for import: "
+                + ", ".join(missing_columns)
+            )
+        debug_print("Database structure validation complete")
+    finally:
+        connection.close()
+
+
+def ensure_database() -> sqlite3.Connection:
+    debug_print(f"Initialising database: {DB_PATH}")
+    connection = sqlite3.connect(DB_PATH)
+    connection.executescript(SCHEMA)
+
+    existing_columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(markbook_rows)")
+    }
+    for column_name in [
+        "image_data",
+        "image_mime_type",
+        "image_filename",
+        "image_sha256",
+        "status",
+    ]:
+        if column_name not in existing_columns:
+            if column_name == "status":
+                connection.execute(
+                    "ALTER TABLE markbook_rows ADD COLUMN status TEXT NOT NULL DEFAULT 'CREATE'"
+                )
+            else:
+                connection.execute(
+                    f"ALTER TABLE markbook_rows ADD COLUMN {column_name} {'BLOB' if column_name == 'image_data' else 'TEXT'}"
+                )
+
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_markbook_teacher_school ON markbook_rows(teachers_name, school_id)"
+    )
+
+    ensure_tracking_schema(connection)
+    backfill_count = backfill_row_hashes(connection)
+    debug_print(f"Backfilled {backfill_count} row hashes")
+
+    connection.execute(
+        "INSERT OR REPLACE INTO schema_info (schema_version) VALUES (1)"
+    )
+    connection.commit()
+
+    try:
+        validate_database_structure()
+    except Exception:
+        connection.close()
+        raise
+
+    return connection
+
+
+def clear_database() -> None:
+    debug_print(f"Clearing imported rows from: {DB_PATH}")
+    if not DB_PATH.exists():
+        print(f"Database not found: {DB_PATH}")
+        return
+
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        connection.execute("DELETE FROM markbook_rows")
+        connection.execute("DELETE FROM sqlite_sequence WHERE name='markbook_rows'")
+        connection.commit()
+        debug_print("Database rows cleared")
+        print("Cleared rows from markbook_rows.")
+    finally:
+        connection.close()
+
+
+def purge_deleted_rows() -> int:
+    debug_print(f"Purging status=DELETE rows from: {DB_PATH}")
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"Database not found: {DB_PATH}")
+
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        cursor = connection.execute("DELETE FROM markbook_rows WHERE status = 'DELETE'")
+        deleted_count = cursor.rowcount
+        connection.commit()
+        debug_print(f"Purged {deleted_count} status=DELETE rows")
+        return deleted_count
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def count_rows() -> int:
+    if not DB_PATH.exists():
+        return 0
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        return connection.execute("SELECT COUNT(*) FROM markbook_rows").fetchone()[0]
+    finally:
+        connection.close()
+
+
+def json_safe(value: Any) -> Any:
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, bytes):
+        return value.hex()
+    return value
+
+
+def clean_header(value: Any, column_number: int, used: set[str]) -> str:
+    if value is None or str(value).strip() == "":
+        name = f"column_{column_number}"
+    else:
+        name = str(value).strip()
+
+    original = name
+    suffix = 2
+    while name in used:
+        name = f"{original}_{suffix}"
+        suffix += 1
+    used.add(name)
+    return name
+
+
+def find_header_row_and_columns(worksheet) -> tuple[int, list[str]]:
+    for row_number in range(1, worksheet.max_row + 1):
+        values = [
+            worksheet.cell(row=row_number, column=column).value
+            for column in range(1, worksheet.max_column + 1)
+        ]
+        if any(value == "SchoolID" for value in values):
+            used: set[str] = set()
+            headers = [
+                clean_header(value, column, used)
+                for column, value in enumerate(values, start=1)
+            ]
+            return row_number, headers
+
+    raise ValueError(
+        f"Sheet {worksheet.title!r} has no header row containing 'SchoolID'."
+    )
+
+
+def image_extension(image) -> str:
+    image_format = getattr(image, "format", None)
+    if image_format:
+        image_format = str(image_format).lower().replace("jpeg", "jpg")
+        return f".{image_format}"
+
+    path = getattr(image, "path", "") or ""
+    suffix = Path(path).suffix.lower()
+    return suffix if suffix else ".bin"
+
+
+def images_by_starting_row(worksheet) -> dict[int, list[dict[str, Any]]]:
+    result: dict[int, list[dict[str, Any]]] = {}
+
+    for image_number, image in enumerate(getattr(worksheet, "_images", []), start=1):
+        anchor = image.anchor
+        try:
+            start_row = anchor._from.row + 1
+        except AttributeError as exc:
+            raise ValueError(
+                f"Cannot determine the anchor row for image {image_number} "
+                f"on sheet {worksheet.title!r}."
+            ) from exc
+
+        raw_data = image._data()
+        extension = image_extension(image)
+        mime_type = (
+            mimetypes.guess_type(f"image{extension}")[0] or "application/octet-stream"
+        )
+        result.setdefault(start_row, []).append(
+            {
+                "data": raw_data,
+                "extension": extension,
+                "mime_type": mime_type,
+                "sha256": hashlib.sha256(raw_data).hexdigest(),
+            }
+        )
+
+    return result
+
+
+def load_import_instructions() -> dict[str, Any]:
+    if not IMPORT_INSTRUCTIONS_PATH.exists():
+        raise FileNotFoundError(f"Import instructions not found: {IMPORT_INSTRUCTIONS_PATH}")
+    with IMPORT_INSTRUCTIONS_PATH.open("r", encoding="utf-8") as instruction_file:
+        instructions = json.load(instruction_file)
+    if not isinstance(instructions, dict):
+        raise ValueError("Import instructions must contain a JSON object")
+    return instructions
+
+
+IMPORT_INSTRUCTIONS = load_import_instructions()
+
+
+def get_sheet_import_instructions(sheet_name: str) -> dict[str, Any]:
+    defaults = IMPORT_INSTRUCTIONS.get("default", {})
+    sheet_instructions = IMPORT_INSTRUCTIONS.get("sheets", {}).get(sheet_name, {})
+    if not isinstance(defaults, dict) or not isinstance(sheet_instructions, dict):
+        raise ValueError("Import instruction defaults and sheet entries must be JSON objects")
+    merged = dict(defaults)
+    merged.update(sheet_instructions)
+    return merged
+
+
+def import_workbook(file_path: Path = DEFAULT_IMPORT_FILE, teacher_name: str | None = None, delete_scope: str = "teacher", force: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    debug_print(f"Starting workbook import: {file_path}")
+    if not file_path.exists():
+        raise FileNotFoundError(f"Workbook not found: {file_path}")
+
+    validate_database_structure()
+
+    workbook = load_workbook(file_path, data_only=False, read_only=False)
+    debug_print(f"Workbook opened; sheet count: {len(workbook.worksheets)}")
+    incoming_rows: list[dict[str, Any]] = []
+    total_images = 0
+    present_school_ids: set[str] = set()
+
+    imported_at = datetime.now(UTC).isoformat(timespec="seconds")
+
+    try:
+        for sheet in workbook.worksheets:
+            debug_print(f"Processing sheet: {sheet.title}")
+            header_row, headers = apply_import_instructions(sheet, sheet.title)
+            if header_row is None or headers is None:
+                continue
+
+            instructions = get_sheet_import_instructions(sheet.title)
+            school_id_column = headers.index("SchoolID") + 1
+            row_images = images_by_starting_row(sheet)
+
+            for row_number in range(header_row + 1, sheet.max_row + 1):
+                school_id_value = sheet.cell(row=row_number, column=school_id_column).value
+                if school_id_value is None or str(school_id_value).strip() == "":
+                    if instructions.get("skip_blank_school_ids", True):
+                        continue
+                    school_id_value = ""
+
+                values = [
+                    json_safe(sheet.cell(row=row_number, column=column).value)
+                    for column in range(1, sheet.max_column + 1)
+                ]
+                payload = dict(zip(headers, values))
+                incoming_row = dict(payload)
+                incoming_row["TeacherCode"] = str(teacher_name or "").strip()
+                incoming_row["StudentPK"] = str(school_id_value).strip()
+                incoming_row["classname"] = sheet.title
+                incoming_row["record_date"] = (
+                    payload.get("Date")
+                    or payload.get("RecordDate")
+                    or payload.get("record_date")
+                    or datetime.now(UTC).isoformat(timespec="seconds")
+                )
+                incoming_row["source_sheet"] = sheet.title
+                incoming_row["source_row"] = row_number
+
+                images = row_images.get(row_number, [])
+                if len(images) > 1:
+                    raise ValueError(f"Sheet {sheet.title!r}, row {row_number} has {len(images)} images. Expected no more than one.")
+                if images:
+                    image = images[0]
+                    safe_school_id = "".join(character if character.isalnum() or character in "-_" else "_" for character in str(school_id_value).strip())
+                    incoming_row["image_data"] = image["data"]
+                    incoming_row["image_mime_type"] = image["mime_type"]
+                    incoming_row["image_filename"] = f"{sheet.title}_{safe_school_id}{image['extension']}"
+                    incoming_row["image_sha256"] = image["sha256"]
+
+                incoming_row = {key: value for key, value in incoming_row.items() if key != "_photo_blob"}
+                incoming_rows.append(incoming_row)
+
+        connection = ensure_database()
+        try:
+            result = tracking_import_spreadsheet(
+                connection,
+                str(file_path),
+                incoming_rows,
+                delete_scope=delete_scope,
+                force=force,
+                dry_run=dry_run,
+            )
+        finally:
+            connection.close()
+
+        print(f"Imported workbook: {file_path}" if not dry_run else f"Preview for workbook: {file_path}")
+        print(
+            f"Created: {result['created']} | Updated: {result['updated']} | "
+            f"Deleted: {result['deleted']} | Unchanged: {result['unchanged']}"
+        )
+        debug_print(f"Batch result: {result}")
+        return result
+    finally:
+        workbook.close()
+
+
+def _normalise_image_bytes(image_value: Any) -> bytes | None:
+    if image_value is None:
+        return None
+    if isinstance(image_value, bytes):
+        return image_value
+    if isinstance(image_value, bytearray):
+        return bytes(image_value)
+    if isinstance(image_value, memoryview):
+        return image_value.tobytes()
+    if isinstance(image_value, str):
+        text = image_value.strip()
+        if not text:
+            return None
+        try:
+            return bytes.fromhex(text)
+        except ValueError:
+            return None
+    return None
+
+
+def _is_valid_image_bytes(image_bytes: bytes | None) -> bool:
+    if not image_bytes or len(image_bytes) < 4:
+        return False
+    return (
+        image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        or image_bytes.startswith(b"\xff\xd8\xff")
+        or image_bytes.startswith((b"GIF87a", b"GIF89a"))
+        or (image_bytes.startswith(b"RIFF") and len(image_bytes) >= 12 and image_bytes[8:12] == b"WEBP")
+    )
+
+
+def _excel_insert_image(worksheet, row_index: int, column_index: int, image_bytes: bytes | None) -> None:
+    if image_bytes and _is_valid_image_bytes(image_bytes):
+        worksheet.embed_image(row_index, column_index, io.BytesIO(image_bytes), {"x_scale": 0.8, "y_scale": 0.8})
+
+
+def export_all_rows(output_path: Path = DEFAULT_EXPORT_FILE, teacher_name: str | None = None, all_teachers: bool = False) -> None:
+    teacher = "" if all_teachers else (teacher_name or ACTIVE_TEACHER or "").strip().upper()
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"Database not found: {DB_PATH}")
+
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+    try:
+        if teacher:
+            rows = connection.execute(
+                "SELECT * FROM markbook_rows WHERE UPPER(TRIM(teachers_name))=? AND status != 'DELETE' ORDER BY classname, source_row",
+                (teacher,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM markbook_rows WHERE status != 'DELETE' ORDER BY classname, source_row"
+            ).fetchall()
+    finally:
+        connection.close()
+
+    if not rows:
+        print("No rows in database to export.")
+        return
+
+    data = []
+    for row in rows:
+        payload = json.loads(row["row_data_json"])
+        record = {
+            "id": row["id"], "school_id": row["school_id"], "classname": row["classname"],
+            "teachers_name": row["teachers_name"], "record_date": row["record_date"],
+            "status": row["status"], "source_workbook": row["source_workbook"],
+            "source_sheet": row["source_sheet"], "source_row": row["source_row"],
+            "imported_at": row["imported_at"], "Photo": str(row["image_filename"] or ""),
+            "_photo_blob": _normalise_image_bytes(row["image_data"]),
+        }
+        record.update(payload)
+        data.append(record)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    export_rows = [{key: value for key, value in record.items() if not key.startswith("_")} for record in data]
+    dataframe = pd.DataFrame(export_rows)
+    writer = pd.ExcelWriter(output_path, engine="xlsxwriter")
+    try:
+        dataframe.to_excel(writer, index=False, sheet_name="Markbook")
+        worksheet = writer.sheets["Markbook"]
+        photo_column = dataframe.columns.get_loc("Photo")
+        for row_index, record in enumerate(data, start=1):
+            _excel_insert_image(worksheet, row_index, photo_column, record["_photo_blob"])
+            worksheet.set_row(row_index, 80)
+        worksheet.set_column(photo_column, photo_column, 18)
+    finally:
+        writer.close()
+    print(f"Exported all rows to {output_path}")
+
+
+def export_by_class(output_path: Path = CLASS_EXPORT_FILE, teacher_name: str | None = None, all_teachers: bool = False) -> None:
+    teacher = "" if all_teachers else (teacher_name or ACTIVE_TEACHER or "").strip().upper()
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"Database not found: {DB_PATH}")
+
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+    try:
+        rows = connection.execute(
+            "SELECT * FROM markbook_rows WHERE status != 'DELETE' ORDER BY classname, source_row"
+        ).fetchall()
+    finally:
+        connection.close()
+
+    if not rows:
+        print("No rows in database to export.")
+        return
+
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        payload = json.loads(row["row_data_json"])
+        record = {
+            "id": row["id"], "school_id": row["school_id"], "classname": row["classname"],
+            "teachers_name": row["teachers_name"], "record_date": row["record_date"],
+            "status": row["status"], "imported_at": row["imported_at"],
+            "Photo": str(row["image_filename"] or ""), "_photo_blob": _normalise_image_bytes(row["image_data"]),
+        }
+        record.update(payload)
+        grouped[str(row["classname"])].append(record)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    writer = pd.ExcelWriter(output_path, engine="xlsxwriter")
+    try:
+        for classname, records in grouped.items():
+            export_rows = [{key: value for key, value in record.items() if not key.startswith("_")} for record in records]
+            dataframe = pd.DataFrame(export_rows)
+            sheet_name = classname[:31] or "Class"
+            dataframe.to_excel(writer, sheet_name=sheet_name, index=False)
+            worksheet = writer.sheets[sheet_name]
+            photo_column = dataframe.columns.get_loc("Photo")
+            for row_index, record in enumerate(records, start=1):
+                _excel_insert_image(worksheet, row_index, photo_column, record["_photo_blob"])
+                worksheet.set_row(row_index, 80)
+            worksheet.set_column(photo_column, photo_column, 18)
+    finally:
+        writer.close()
+    print(f"Exported per-class sheets to {output_path}")
+
+
+def generate_combined_msforms_report(output_path: Path | None = None) -> Path:
+    output_path = Path(output_path or APP_DIR / "CombinedMicrosoftFormsReport.xlsx")
+    files = spreadsheet_files(MSFORMS_IMPORT_DIR)
+    all_rows: list[dict[str, Any]] = []
+    for path in files:
+        headings, rows = worksheet_data(path)
+        questions = extract_test_questions(headings)
+        for response in rows:
+            name = response.get("Name", "")
+            for question in questions:
+                all_rows.append({
+                    "Name": name,
+                    "Question": question["label"],
+                    "Student answer": response.get(question["answer_column"]),
+                    "Awarded mark": response.get(question["points_column"]),
+                })
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(all_rows).to_excel(output_path, index=False, sheet_name="Combined Forms Report")
+    print(f"Generated combined Microsoft Forms report: {output_path}")
+    return output_path
+
+
+def ensure_import_folders() -> None:
+    IMPORT_DIR.mkdir(parents=True, exist_ok=True)
+    MARKBOOK_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
+    MSFORMS_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
+    FORMS_PROCESSED_FOLDER.mkdir(parents=True, exist_ok=True)
+
+
+def get_pending_import_files() -> list[Path]:
+    ensure_import_folders()
+    return sorted(path for path in MARKBOOK_IMPORT_DIR.iterdir() if path.is_file() and path.suffix.lower() in {".xlsx", ".xlsm"})
+
+
+def import_selected_workbooks() -> None:
+    pending_files = get_pending_import_files()
+    if not pending_files:
+        print(f"No Excel files waiting in {MARKBOOK_IMPORT_DIR}.")
+        return
+
+    for index, file_path in enumerate(pending_files, start=1):
+        print(f"  {index}. {file_path.name}")
+
+    selection = input("Select file number (or q to cancel): ")
+
+    if not selection or selection.lower() == "q":
+        return
+    if not selection.isdigit() or not 1 <= int(selection) <= len(pending_files):
+        print("Invalid file selection.")
+        return
+
+    file_path = pending_files[int(selection) - 1]
+
+    if not ACTIVE_TEACHER:
+        print("No active teacher selected.")
+        return
+    teacher_name = ACTIVE_TEACHER
+
+    preview = input("Preview changes first? [y/N]: ")
+    if preview in {"y", "yes"}:
+        preview_result = import_workbook(file_path, teacher_name, dry_run=True)
+        print_change_preview(preview_result)
+        confirm = input("Apply these changes? [y/N]: ")
+
+        if confirm not in {"y", "yes"}:
+            print("Import cancelled.")
+            return
+
+    try:
+        import_workbook(file_path, teacher_name)
+        if DEV:
+            print(f"WARNING: DEV mode is enabled. Import file was not moved: {file_path}")
+        else:
+            target_path = PROCESSED_DIR / file_path.name
+            shutil.move(str(file_path), str(target_path))
+            print(f"Moved to processed: {target_path}")
+    except Exception as exc:
+        print(f"Could not process {file_path.name}: {exc}")
+
+
+def print_change_preview(result: dict[str, Any]) -> None:
+    for change in result.get("changes", []):
+        action = change["action"]
+        print(f"{action.upper()} ({change['TeacherCode']}, {change['StudentPK']}): {change['changes']}")
+
+
+def save_config() -> None:
+    with CONFIG_PATH.open("w", encoding="utf-8") as config_file:
+        json.dump(CONFIG, config_file, indent=2)
+        config_file.write("\n")
+
+
+def set_config_flag(name: str) -> None:
+    global DEV, DEBUG
+    current = CONFIG.get(name, False)
+    choice = input(f"Turn {name} on or off? [{'on' if current else 'off'}]: ").strip().lower()
+    value = choice in {"on", "true", "1", "y", "yes"}
+    if choice not in {"on", "true", "1", "y", "yes", "off", "false", "0", "n", "no"}:
+        print("Toggle cancelled.")
+        return
+    CONFIG[name] = value
+    save_config()
+    if name == "DEV":
+        DEV = value
+    elif name == "DEBUG":
+        DEBUG = value
+    print(f"{name} set to {'ON' if value else 'OFF'}.")
+
+
+def config_menu() -> None:
+    while True:
+        print("\n=== Config Menu ===")
+        print_active_teacher()
+        print("1. Initialise database")
+        print("2. Clear imported rows")
+        print("3. Check image count in exported workbook")
+        print(f"4. DEV mode [{'ON' if DEV else 'OFF'}]")
+        print(f"5. DEBUG mode [{'ON' if DEBUG else 'OFF'}]")
+        print("6. Mark student DELETE")
+        print("7. Permanently delete all status=DELETE students")
+        print("8. Change this teacher's status=UPDATE rows to CREATE")
+        print("q. Back")
+        choice = input("Select an option: ").strip().lower()
+        if choice == "1":
+            ensure_database()
+            print(f"Database ready: {DB_PATH}")
+        elif choice == "2":
+            clear_database()
+        elif choice == "3":
+            target = input(f"Workbook path [{DEFAULT_EXPORT_FILE}]: ").strip() or str(DEFAULT_EXPORT_FILE)
+            connection = sqlite3.connect(DB_PATH)
+            connection.close()
+        elif choice == "4":
+            set_config_flag("DEV")
+        elif choice == "5":
+            set_config_flag("DEBUG")
+        elif choice == "6":
+            student_pk = input("Student number: ").strip()
+            teacher_name = input("Teacher initials: ").strip()
+            class_name = input("Class name: ").strip()
+            if student_pk and teacher_name and class_name:
+                student, teacher, classname = compound_key(student_pk, teacher_name, class_name)
+                connection = sqlite3.connect(DB_PATH)
+                try:
+                    cursor = connection.execute(
+                        "UPDATE markbook_rows SET deleted_at=?, status='DELETE' WHERE school_id=? AND teachers_name=? AND classname=?",
+                        (datetime.now(UTC).isoformat(timespec="seconds"), student, teacher, classname),
+                    )
+                    connection.commit()
+                    print(f"Marked {cursor.rowcount} row(s) DELETE.")
+                finally:
+                    connection.close()
+        elif choice == "7":
+            count_connection = sqlite3.connect(DB_PATH)
+            try:
+                delete_count = count_connection.execute(
+                    "SELECT COUNT(*) FROM markbook_rows WHERE status='DELETE'"
+                ).fetchone()[0]
+            finally:
+                count_connection.close()
+
+            if delete_count == 0:
+                print("No status=DELETE students found.")
+            else:
+                confirmation = input(
+                    f"Permanently delete {delete_count} status=DELETE student row(s)? [y/N]: "
+                ).strip().lower()
+                if confirmation in {"y", "yes"}:
+                    purged = purge_deleted_rows()
+                    print(f"Permanently deleted {purged} student row(s).")
+                else:
+                    print("Purge cancelled.")
+        elif choice == "8":
+            if not ACTIVE_TEACHER:
+                print("No active teacher selected.")
+            else:
+                connection = sqlite3.connect(DB_PATH)
+                try:
+                    update_count = connection.execute(
+                        "SELECT COUNT(*) FROM markbook_rows "
+                        "WHERE status='UPDATE' AND UPPER(TRIM(teachers_name))=?",
+                        (ACTIVE_TEACHER.upper(),),
+                    ).fetchone()[0]
+                finally:
+                    connection.close()
+
+                if update_count == 0:
+                    print(f"No status=UPDATE students found for {ACTIVE_TEACHER}.")
+                else:
+                    confirmation = input(
+                        f"Change {update_count} status=UPDATE row(s) for {ACTIVE_TEACHER} to CREATE? [y/N]: "
+                    ).strip().lower()
+                    if confirmation in {"y", "yes"}:
+                        reset_count = reset_update_statuses_to_create()
+                        print(f"Changed {reset_count} row(s) to CREATE for {ACTIVE_TEACHER}.")
+                    else:
+                        print("Status reset cancelled.")
+        elif choice == "q":
+            return
+
+
+def test_data_processing_menu() -> None:
+    while True:
+        print(f"\n=== Test Data Import and Processing — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
+        print("1. Import markbook/workbook as active teacher")
+        print("2. Change active teacher")
+        print("3. Configuration")
+        print("4. Export student and test data to Excel")
+        print("q. Back")
+        choice = input("Select an option: ").strip().lower()
+        try:
+            if choice == "1":
+                import_selected_workbooks()
+            elif choice == "2":
+                select_teacher()
+            elif choice == "3":
+                config_menu()
+            elif choice == "4":
+                export_menu()
+            elif choice == "q":
+                return
+            else:
+                print("Invalid menu option.")
+        except (ValueError, RuntimeError, sqlite3.Error, OSError, SystemExit) as exc:
+            print(f"Error: {exc}")
+
+
+def menu() -> None:
+    ensure_database()
+    ensure_import_folders()
+    if not ACTIVE_TEACHER:
+        select_teacher()
+    while True:
+        print(f"\n=== Markbook SQLite Menu — Teacher: {ACTIVE_TEACHER} ===")
+        print("Microsoft Forms / Custom Excel Processor")
+        print("1. Import a Microsoft Forms test")
+        print("2. Import a custom Excel test")
+        print("3. Generate combined Microsoft Forms Excel report")
+        print("4. Export student and test data to Excel")
+        print("5. Configuration")
+        print("6. Change active teacher")
+        print("q. Exit")
+        choice = input("Select an option: ").strip().lower()
+        try:
+            if choice == "1":
+                import_msforms_test()
+            elif choice == "2":
+                import_selected_workbooks()
+            elif choice == "3":
+                generate_combined_msforms_report()
+            elif choice == "4":
+                export_menu()
+            elif choice == "5":
+                config_menu()
+            elif choice == "6":
+                select_teacher()
+            elif choice == "q":
+                print("Goodbye.")
+                break
+        except (ValueError, RuntimeError, sqlite3.Error, OSError, SystemExit) as exc:
+            print(f"Error: {exc}")
+
+
+ACTIVE_TEACHER: str | None = None
+
+
+def select_teacher() -> str:
+    while True:
+        print("=== Select Teacher ===")
+        for index, name in enumerate(VALID_TEACHER_NAMES, start=1):
+            print(f"{index}. {name}")
+        choice = input("Teacher number: ").strip()
+        if choice.isdigit() and 1 <= int(choice) <= len(VALID_TEACHER_NAMES):
+            global ACTIVE_TEACHER
+            ACTIVE_TEACHER = VALID_TEACHER_NAMES[int(choice) - 1]
+            print(f"Active teacher: {ACTIVE_TEACHER}")
+            return ACTIVE_TEACHER
+        print("Invalid teacher selection.")
+
+
+def print_active_teacher() -> None:
+    print(f"Active teacher: {ACTIVE_TEACHER or 'Not selected'}")
+
+
+def reset_update_statuses_to_create(teacher_name: str | None = None) -> int:
+    teacher = (teacher_name or ACTIVE_TEACHER or "").strip().upper()
+    if not teacher:
+        raise ValueError("An active teacher must be selected")
+    if not DB_PATH.exists():
+        raise FileExistsError(f"Database does not exist: {DB_PATH}")
+
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        cursor = connection.execute(
+            "UPDATE markbook_rows SET status='CREATE', last_updated_at=? "
+            "WHERE status='UPDATE' AND UPPER(TRIM(teachers_name))=?",
+            (datetime.now(UTC).isoformat(timespec="seconds"), teacher),
+        )
+        reset_count = cursor.rowcount
+        connection.commit()
+        return reset_count
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def teacher_export_filename(default_path: Path) -> Path:
+    teacher = (ACTIVE_TEACHER or "").strip()
+    if not teacher:
+        return default_path
+
+    suffix = default_path.suffix or ".xlsx"
+    stem = default_path.stem
+    if stem.upper().endswith("_" + teacher.upper()):
+        filename = f"{stem}{suffix}"
+    else:
+        filename = f"{stem}_{teacher}{suffix}"
+    return default_path.with_name(filename)
+
+
+def all_teachers_export_filename(default_path: Path) -> Path:
+    suffix = default_path.suffix or ".xlsx"
+    stem = default_path.stem
+    if stem.upper().endswith("_ALL"):
+        return default_path.with_name(f"{stem}{suffix}")
+    return default_path.with_name(f"{stem}_ALL{suffix}")
+
+
+def ask_export_path(default_path: Path, include_teacher: bool = True) -> Path:
+    default_path = teacher_export_filename(default_path) if include_teacher else default_path
+    target = input(f"Target filename [{default_path}]: ").strip()
+    if not target:
+        return default_path
+
+    output_path = Path(target)
+    if not output_path.is_absolute():
+        output_path = APP_DIR / output_path
+    if not output_path.suffix:
+        output_path = output_path.with_suffix(".xlsx")
+    return output_path
+
+
+def export_menu() -> None:
+    while True:
+        print(f"\n=== Export Menu — Teacher: {ACTIVE_TEACHER} ===")
+        print("1. Export all rows for active teacher")
+        print("2. Export one sheet per class for active teacher")
+        print("3. Export all teacher data")
+        print("4. Export all teacher data by class")
+        print("q. Back")
+        choice = input("Select an option: ").strip().lower()
+
+        if choice == "1":
+            output_path = ask_export_path(DEFAULT_EXPORT_FILE)
+            export_all_rows(output_path)
+        elif choice == "2":
+            output_path = ask_export_path(CLASS_EXPORT_FILE)
+            export_by_class(output_path)
+        elif choice == "3":
+            output_path = ask_export_path(all_teachers_export_filename(DEFAULT_EXPORT_FILE), include_teacher=False)
+            export_all_rows(output_path, all_teachers=True)
+        elif choice == "4":
+            output_path = ask_export_path(all_teachers_export_filename(CLASS_EXPORT_FILE), include_teacher=False)
+            export_by_class(output_path, all_teachers=True)
+        elif choice == "q":
+            return
+
+
+def show_record_history(student_pk: str, teacher_code: str, class_name: str) -> None:
+    student, teacher, classname = compound_key(student_pk, teacher_code, class_name)
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        rows = connection.execute(
+            "SELECT id, batch_id, action, changes, created_at FROM student_events "
+            "WHERE TeacherCode=? AND StudentPK=? AND ClassName=? ORDER BY created_at DESC, id DESC",
+            (teacher, student, classname),
+        ).fetchall()
+    finally:
+        connection.close()
+    if not rows:
+        print("No history found.")
+        return
+    for event_id, batch_id, action, changes, created_at in rows:
+        print(f"{created_at} | batch {batch_id} | {action.upper()} | {changes}")
+
+
+def show_batch_history(batch_id: int) -> None:
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        rows = connection.execute(
+            "SELECT TeacherCode, StudentPK, action, changes, created_at FROM student_events "
+            "WHERE batch_id=? ORDER BY id",
+            (batch_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+    for teacher, student, action, changes, created_at in rows:
+        print(f"{created_at} | ({teacher}, {student}) | {action.upper()} | {changes}")
+
+
+def apply_import_instructions(worksheet, sheet_name: str) -> tuple[int | None, list[str] | None]:
+    instructions = get_sheet_import_instructions(sheet_name)
+
+    if sheet_name in IMPORT_INSTRUCTIONS.get("skip_sheets", []):
+        return None, None
+
+    for row_number in sorted(instructions.get("remove_rows", []), reverse=True):
+        worksheet.delete_rows(int(row_number))
+
+    for column_number in sorted(instructions.get("remove_columns", []), reverse=True):
+        worksheet.delete_cols(int(column_number))
+
+    remove_leading = int(instructions.get("remove_leading_columns", 0) or 0)
+    if remove_leading:
+        worksheet.delete_cols(1, remove_leading)
+
+    remove_top = int(instructions.get("remove_top_rows", 0) or 0)
+    if remove_top:
+        worksheet.delete_rows(1, remove_top)
+
+    marker = IMPORT_INSTRUCTIONS.get("header_marker", "SchoolID")
+    configured_header_row = instructions.get("header_row")
+
+    if configured_header_row:
+        header_row = int(configured_header_row)
+    else:
+        header_row = None
+        for row_number in range(1, worksheet.max_row + 1):
+            values = [
+                worksheet.cell(row=row_number, column=column).value
+                for column in range(1, worksheet.max_column + 1)
+            ]
+            if any(str(value).strip() == str(marker).strip() for value in values if value is not None):
+                header_row = row_number
+                break
+
+    if header_row is None:
+        raise ValueError(f"Sheet {worksheet.title!r} has no header row containing {marker!r}.")
+
+    values = [
+        worksheet.cell(row=header_row, column=column).value
+        for column in range(1, worksheet.max_column + 1)
+    ]
+    used: set[str] = set()
+    headers = [clean_header(value, column, used) for column, value in enumerate(values, start=1)]
+
+    for column_name in instructions.get("remove_columns_by_name", []):
+        if column_name in headers:
+            worksheet.delete_cols(headers.index(column_name) + 1)
+
+    if instructions.get("remove_columns_by_name"):
+        values = [
+            worksheet.cell(row=header_row, column=column).value
+            for column in range(1, worksheet.max_column + 1)
+        ]
+        used = set()
+        headers = [clean_header(value, column, used) for column, value in enumerate(values, start=1)]
+
+    if instructions.get("remove_blank_rows", False):
+        for row_number in range(worksheet.max_row, header_row, -1):
+            if all(worksheet.cell(row=row_number, column=column).value is None
+                   for column in range(1, worksheet.max_column + 1)):
+                worksheet.delete_rows(row_number)
+
+    return header_row, headers
+
+
+# ---------------------------------------------------------------------------
+# Microsoft Forms import helpers
+# ---------------------------------------------------------------------------
+
+
+def spreadsheet_files(directory: Path) -> list[Path]:
+    directory = Path(directory)
+    if not directory.exists():
+        return []
+    return sorted(
+        (path for path in directory.iterdir() if path.is_file() and path.suffix.lower() == ".xlsx"),
+        key=lambda path: path.name.lower(),
+    )
+
+
+def print_menu(title: str, files: list[Path]) -> None:
+    print(title)
+    for index, path in enumerate(files, start=1):
+        print(f"{index}. {path.name}")
+
+
+def choose_one(files: list[Path]) -> Path | None:
+    files = list(files)
+    print_menu("Available Excel exports:", files)
+    if not files:
+        return None
+    choice = input("Select one numbered export (or q to cancel): ").strip()
+    if choice.lower() == "q" or choice == "":
+        return None
+    if not choice.isdigit() or int(choice) < 1 or int(choice) > len(files):
+        raise ValueError("Invalid file selection")
+    return files[int(choice) - 1]
+
+
+def choose_many(files: list[Path]) -> list[Path]:
+    files = list(files)
+    print_menu("Available Excel exports:", files)
+    choice = input("Enter a numbered selection, or comma-separated numbers (or q): ").strip()
+    if choice.lower() == "q" or choice == "":
+        return []
+    indexes: list[int] = []
+    for part in choice.split(","):
+        part = part.strip()
+        if not part.isdigit():
+            raise ValueError("Invalid file selection")
+        index = int(part)
+        if index < 1 or index > len(files):
+            raise ValueError("Invalid file selection")
+        indexes.append(index)
+    return [files[index - 1] for index in indexes]
+
+
+def worksheet_data(path: Path) -> tuple[list[str], list[dict[str, Any]]]:
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Workbook not found: {path}")
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir) / path.name
+        shutil.copy2(path, temp_path)
+        workbook = load_workbook(temp_path, data_only=True, read_only=True)
+        try:
+            worksheet = workbook.active
+            if worksheet.max_row < 1:
+                return [], []
+            headings = [
+                "" if value is None else str(value).strip()
+                for value in (worksheet.cell(row=1, column=column).value for column in range(1, worksheet.max_column + 1))
+            ]
+            rows: list[dict[str, Any]] = []
+            for row_number in range(2, worksheet.max_row + 1):
+                row = {
+                    heading: worksheet.cell(row=row_number, column=column).value
+                    for column, heading in enumerate(headings, start=1)
+                    if heading
+                }
+                if any(value is not None for value in row.values()):
+                    rows.append(row)
+            return headings, rows
+        finally:
+            workbook.close()
+
+
+def heading_indexes(headings: list[str]) -> dict[str, int]:
+    return {
+        str(heading).strip().casefold(): index
+        for index, heading in enumerate(headings)
+        if str(heading).strip()
+    }
+
+
+def ask_mapping(required: str, headings: list[str]) -> int:
+    print(f"Required heading '{required}' is missing.")
+    for index, heading in enumerate(headings, start=1):
+        print(f"{index}. {heading}")
+    choice = input("Enter the matching heading number (0 or q to cancel): ").strip()
+    if choice.lower() == "q" or choice == "0":
+        raise SystemExit("Import cancelled")
+    if not choice.isdigit() or int(choice) < 1 or int(choice) > len(headings):
+        raise ValueError("Invalid heading selection")
+    return int(choice) - 1
+
+
+def confirm_mapping(required: list[str] | str, headings: list[str]) -> dict[str, int]:
+    required_names = [required] if isinstance(required, str) else list(required)
+    indexes = heading_indexes(headings)
+    mapped: dict[str, int] = {}
+    for name in required_names:
+        exact = [index for index, heading in enumerate(headings) if str(heading).strip().casefold() == name.casefold()]
+        if len(exact) == 1:
+            mapped[name] = exact[0]
+        elif len(exact) > 1:
+            mapped[name] = ask_mapping(name, headings)
+        else:
+            mapped[name] = ask_mapping(name, headings)
+    return mapped
+
+
+def school_id_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value).strip()
+
+
+def read_master(path: Path) -> list[dict[str, Any]]:
+    headings, rows = worksheet_data(path)
+    mapping = confirm_mapping(["Forename", "Surname", "school_id", "classname"], headings)
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        result.append({
+            "Forename": str(row.get(headings[mapping["Forename"]], "") or "").strip(),
+            "Surname": str(row.get(headings[mapping["Surname"]], "") or "").strip(),
+            "school_id": school_id_text(row.get(headings[mapping["school_id"]])),
+            "classname": str(row.get(headings[mapping["classname"]], "") or "").strip(),
+        })
+    return result
+
+
+def read_forms(path: Path) -> tuple[list[str], list[dict[str, Any]], dict[str, int]]:
+    headings, rows = worksheet_data(path)
+    mapping = confirm_mapping(["Name", "Total points", "Completion time"], headings)
+    return headings, rows, mapping
+
+
+def normalize_classname(value: Any) -> str:
+    text = str(value or "").strip().casefold()
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def extract_quiz_name(filename: str | Path) -> str:
+    stem = Path(filename).stem
+    title = re.split(r"\s*\(", stem, maxsplit=1)[0].strip()
+    return title or stem
+
+
+def extract_classname(filename: str | Path) -> str | None:
+    stem = Path(filename).stem
+    match = re.search(r"(?<![A-Za-z0-9])([0-9]{1,2}[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)(?![A-Za-z0-9])", stem)
+    if match:
+        return match.group(1).strip()
+    match = re.search(r"(?<![A-Za-z0-9])([0-9]{1,2}[A-Za-z][A-Za-z0-9]*(?:[_ -][A-Za-z0-9]+)+)", stem)
+    if match:
+        return re.sub(r"\s+", " ", match.group(1).strip())
+    return None
+
+
+def confirm_quiz_classname(path: Path) -> str | None:
+    extracted = extract_classname(path)
+    if not extracted:
+        choice = input("No class could be extracted. Enter a class name, or q to cancel: ").strip()
+        if not choice or choice.lower() == "q":
+            return None
+        return choice
+    choice = input(f"Confirm class '{extracted}' (enter to accept, new value to replace, or q to cancel): ").strip()
+    if choice.lower() == "q":
+        return None
+    return choice or extracted
+
+
+def extract_test_questions(headings: list[str]) -> list[dict[str, Any]]:
+    questions: list[dict[str, Any]] = []
+    normalized_points: dict[str, int] = {}
+    for index, heading in enumerate(headings):
+        text = str(heading).strip()
+        match = re.match(r"^Points\s*-\s*(.+)$", text, re.IGNORECASE)
+        if match:
+            normalized_points[normalize_question_text(match.group(1))] = index
+
+    for order, heading in enumerate(headings, start=1):
+        text = str(heading).strip()
+        if not text or text.casefold() in {"name", "total points", "completion time", "id", "start time", "email", "quiz feedback", "grade posted time"}:
+            continue
+        if re.match(r"^Points\s*-", text, re.IGNORECASE):
+            continue
+        points_index = normalized_points.get(normalize_question_text(text))
+        if points_index is not None:
+            questions.append({
+                "label": text,
+                "answer_column": heading,
+                "points_column": headings[points_index],
+                "display_order": order,
+                "max_mark": 0,
+            })
+    return questions
+
+
+def normalize_question_text(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value).strip()).casefold()
+
+
+def extract_custom_test_questions(headings: list[str]) -> list[dict[str, Any]]:
+    return [
+        {"label": str(heading).strip(), "answer_column": str(heading).strip(),
+         "points_column": None, "display_order": index, "max_mark": 0}
+        for index, heading in enumerate(headings, start=1)
+        if str(heading).strip() and str(heading).strip().casefold() not in {"name", "total points", "completion time", "school_id", "classname", "forename", "surname"}
+    ]
+
+
+def parse_completion_time(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None) if value.tzinfo else value
+    if isinstance(value, date):
+        return datetime.combine(value, time.min)
+    if isinstance(value, (int, float)):
+        try:
+            from datetime import timedelta
+            return datetime(1899, 12, 30) + timedelta(days=float(value))
+        except (ValueError, OverflowError):
+            return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        numeric = float(text)
+        if 20000 <= numeric <= 70000:
+            from datetime import timedelta
+            return datetime(1899, 12, 30) + timedelta(days=numeric)
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%m/%d/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+            try:
+                return datetime.strptime(text, fmt)
+            except ValueError:
+                continue
+    return None
+
+
+def choose_submission(responses: list[dict[str, Any]]) -> dict[str, Any] | None:
+    readable: list[tuple[datetime, dict[str, Any]]] = []
+    for response in responses:
+        completion = parse_completion_time(response.get("Completion time") or response.get("completion_time"))
+        if completion is not None:
+            readable.append((completion, response))
+    if not readable:
+        print("No readable completion time; submission could not be selected.")
+        return None
+    latest = max(value[0] for value in readable)
+    tied = [response for timestamp, response in readable if timestamp == latest]
+    if len(tied) != 1:
+        print("Ambiguous latest submission: completion times are tied.")
+        return None
+    return tied[0]
+
+
+def _name_words(value: Any) -> Counter[str]:
+    text = re.sub(r"\s*\([^)]*\)\s*$", "", str(value or "")).strip()
+    words = re.findall(r"[A-Za-z0-9]+", text.casefold())
+    return Counter(words)
+
+
+def match_forms_name(name: Any, master_records: list[dict[str, Any]]) -> str | None:
+    counter = _name_words(name)
+    if not counter:
+        return None
+    matches: list[str] = []
+    for record in master_records:
+        master_counter = _name_words(f"{record.get('Forename', '')} {record.get('Surname', '')}")
+        if counter == master_counter:
+            school_id = school_id_text(record.get("school_id"))
+            if school_id:
+                matches.append(school_id)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def filter_master_by_class(master_records: list[dict[str, Any]], classname: str | None) -> list[dict[str, Any]]:
+    if not classname:
+        return list(master_records)
+    target = normalize_classname(classname)
+    return [record for record in master_records if normalize_classname(record.get("classname")) == target]
+
+
+def student_answer_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
+def numeric_mark(value: Any) -> int | float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+        return int(number) if number.is_integer() else number
+    except (ValueError, TypeError):
+        return None
+
+
+def _student_id_column_is_integer(connection: sqlite3.Connection) -> bool:
+    row = connection.execute("SELECT type FROM pragma_table_info('Student') WHERE name='student_id'").fetchone()
+    return bool(row and "INT" in str(row[0]).upper())
+
+
+def migrate_integer_student_ids(connection: sqlite3.Connection) -> None:
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "Student" not in tables:
+        return
+    if not _student_id_column_is_integer(connection):
+        return
+
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("ALTER TABLE Student RENAME TO Student_integer_legacy")
+    connection.execute("CREATE TABLE Student (student_id TEXT PRIMARY KEY)")
+    connection.execute(
+        "INSERT INTO Student (student_id) SELECT DISTINCT CAST(student_id AS TEXT) FROM Student_integer_legacy WHERE student_id IS NOT NULL"
+    )
+
+    if "TestQuestionMark" in tables:
+        mark_columns = {row[1] for row in connection.execute("PRAGMA table_info(TestQuestionMark)")}
+        connection.execute("ALTER TABLE TestQuestionMark RENAME TO TestQuestionMark_legacy")
+        create_columns = ["student_id TEXT NOT NULL", "question_id INTEGER NOT NULL", "mark_awarded NUMERIC", "PRIMARY KEY (student_id, question_id)", "FOREIGN KEY (student_id) REFERENCES Student(student_id)", "FOREIGN KEY (question_id) REFERENCES TestQuestion(question_id)"]
+        if "student_answer" in mark_columns:
+            create_columns.insert(3, "student_answer TEXT")
+        connection.execute(
+            "CREATE TABLE TestQuestionMark (" + ", ".join(create_columns) + ")"
+        )
+        if "student_answer" in mark_columns:
+            connection.execute(
+                "INSERT OR IGNORE INTO TestQuestionMark (student_id, question_id, mark_awarded, student_answer) "
+                "SELECT CAST(student_id AS TEXT), question_id, mark_awarded, student_answer FROM TestQuestionMark_legacy"
+            )
+        else:
+            connection.execute(
+                "INSERT OR IGNORE INTO TestQuestionMark (student_id, question_id, mark_awarded) "
+                "SELECT CAST(student_id AS TEXT), question_id, mark_awarded FROM TestQuestionMark_legacy"
+            )
+        connection.execute("DROP TABLE TestQuestionMark_legacy")
+    connection.execute("DROP TABLE Student_integer_legacy")
+    connection.execute("PRAGMA foreign_keys=ON")
+
+
+def ensure_msforms_schema(connection: sqlite3.Connection) -> None:
+    connection.execute("PRAGMA foreign_keys=ON")
+    connection.executescript("""
+    CREATE TABLE IF NOT EXISTS Student (
+        student_id TEXT PRIMARY KEY
+    );
+    CREATE TABLE IF NOT EXISTS Test (
+        test_id INTEGER PRIMARY KEY,
+        title TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS TestQuestion (
+        question_id INTEGER PRIMARY KEY,
+        test_id INTEGER NOT NULL,
+        question_label TEXT NOT NULL,
+        display_order INTEGER,
+        max_mark NUMERIC,
+        FOREIGN KEY (test_id) REFERENCES Test(test_id)
+    );
+    CREATE TABLE IF NOT EXISTS TestQuestionMark (
+        student_id TEXT NOT NULL,
+        question_id INTEGER NOT NULL,
+        mark_awarded NUMERIC,
+        student_answer TEXT,
+        PRIMARY KEY (student_id, question_id),
+        FOREIGN KEY (student_id) REFERENCES Student(student_id),
+        FOREIGN KEY (question_id) REFERENCES TestQuestion(question_id)
+    );
+    """)
+
+
+def import_msforms_test(
+    forms_path: Path | None = None,
+    master_records: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    if not DB_PATH.exists():
+        ensure_database()
+
+    if forms_path is None:
+        folder = MSFORMS_IMPORT_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        files = spreadsheet_files(folder)
+        if not files:
+            raise FileNotFoundError(f"No .xlsx exports found in {folder}")
+        selected = choose_one(files)
+        if selected is None:
+            raise SystemExit("Import cancelled")
+        forms_path = selected
+    else:
+        forms_path = Path(forms_path)
+
+    if not forms_path.exists():
+        raise FileNotFoundError(f"Forms workbook not found: {forms_path}")
+
+    if master_records is None:
+        master_path = MASTER_SPREADSHEET
+        if not master_path.exists():
+            raise FileNotFoundError(f"Master spreadsheet not found: {master_path}")
+        master_records = read_master(master_path)
+
+    headings, responses, forms_mapping = read_forms(forms_path)
+    name_heading = headings[forms_mapping["Name"]]
+    points_heading = headings[forms_mapping["Total points"]]
+    completion_heading = headings[forms_mapping["Completion time"]]
+
+    class_name = confirm_quiz_classname(forms_path)
+    if class_name is None:
+        raise SystemExit("Import cancelled")
+    filtered_master = filter_master_by_class(master_records, class_name)
+    if not filtered_master:
+        raise ValueError(f"No master students found for class '{class_name}'")
+
+    questions = extract_test_questions(headings)
+    if not questions:
+        raise ValueError("No Microsoft Forms questions found")
+
+    # Compute max_mark from numeric awarded values and retain answer columns.
+    for question in questions:
+        numeric_values = [
+            numeric_mark(row.get(question["points_column"]))
+            for row in responses
+        ]
+        numeric_values = [value for value in numeric_values if value is not None]
+        question["max_mark"] = max(numeric_values) if numeric_values else 0
+
+    test_title = extract_quiz_name(forms_path)
+
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for response in responses:
+        name_value = response.get(name_heading)
+        school_id = match_forms_name(name_value, filtered_master)
+        if school_id:
+            grouped[school_id].append({
+                **response,
+                "Completion time": response.get(completion_heading),
+            })
+
+    selected_by_student: dict[str, dict[str, Any]] = {}
+    for school_id, submissions in grouped.items():
+        selected = choose_submission(submissions)
+        if selected is not None:
+            selected_by_student[school_id] = selected
+
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        connection.execute("PRAGMA foreign_keys=ON")
+        migrate_integer_student_ids(connection)
+        ensure_msforms_schema(connection)
+
+        mark_columns = {row[1] for row in connection.execute("PRAGMA table_info(TestQuestionMark)")}
+        if "student_answer" not in mark_columns:
+            connection.execute("ALTER TABLE TestQuestionMark ADD COLUMN student_answer TEXT")
+
+        connection.execute("BEGIN")
+        existing_test = connection.execute(
+            "SELECT test_id FROM Test WHERE LOWER(TRIM(title))=?",
+            (test_title.strip().casefold(),),
+        ).fetchone()
+        if existing_test:
+            test_id = int(existing_test[0])
+            connection.execute("UPDATE Test SET title=? WHERE test_id=?", (test_title, test_id))
+        else:
+            cursor = connection.execute("INSERT INTO Test (title) VALUES (?)", (test_title,))
+            test_id = int(cursor.lastrowid)
+
+        question_ids: dict[str, int] = {}
+        for question in questions:
+            label = str(question["label"])
+            existing_question = connection.execute(
+                "SELECT question_id FROM TestQuestion WHERE test_id=? AND LOWER(TRIM(question_label))=?",
+                (test_id, label.strip().casefold()),
+            ).fetchone()
+            if existing_question:
+                question_id = int(existing_question[0])
+                connection.execute(
+                    "UPDATE TestQuestion SET question_label=?, display_order=?, max_mark=? WHERE question_id=?",
+                    (label, question["display_order"], question["max_mark"], question_id),
+                )
+            else:
+                cursor = connection.execute(
+                    "INSERT INTO TestQuestion (test_id, question_label, display_order, max_mark) VALUES (?, ?, ?, ?)",
+                    (test_id, label, question["display_order"], question["max_mark"]),
+                )
+                question_id = int(cursor.lastrowid)
+            question_ids[label.casefold()] = question_id
+
+        imported_marks = 0
+        for school_id, submission in selected_by_student.items():
+            connection.execute("INSERT OR IGNORE INTO Student (student_id) VALUES (?)", (school_id,))
+            for question in questions:
+                mark = numeric_mark(submission.get(question["points_column"]))
+                answer = student_answer_text(submission.get(question["answer_column"]))
+                question_id = question_ids[str(question["label"]).casefold()]
+                connection.execute(
+                    "INSERT INTO TestQuestionMark (student_id, question_id, mark_awarded, student_answer) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(student_id, question_id) DO UPDATE SET "
+                    "mark_awarded=excluded.mark_awarded, student_answer=excluded.student_answer",
+                    (school_id, question_id, mark, answer),
+                )
+                imported_marks += 1
+
+        violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise sqlite3.IntegrityError(f"Foreign-key violation detected: {violations[0]}")
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+    result = {
+        "test_title": test_title,
+        "test_id": test_id,
+        "question_count": len(questions),
+        "imported_students": len(selected_by_student),
+        "imported_marks": imported_marks,
+    }
+    print(f"Test: {test_title}")
+    print(f"Questions: {len(questions)}")
+    print(f"Imported students: {len(selected_by_student)}")
+    print(f"Imported marks: {imported_marks}")
+    return result
+

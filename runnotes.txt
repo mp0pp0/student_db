@@ -1,0 +1,5 @@
+python .\0_init_create_markbook_db.py markbook.db
+python .\0_init_clear_markbook_db.py markbook.db 
+
+python .\1_import_markbook.py "db_Markbooks 26_27.xlsx" markbook.db --date 2026-10-02 --teacher-name "DBlyth"
+python .\2.1_export_markbook_excel.py markbook.db master2.1.xlsx

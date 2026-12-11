@@ -1,0 +1,18 @@
+{
+  "DEV": true,
+  "DEBUG": false,
+  "database": "markbook.db",
+  "default_import_file": "MarkbookIN.xlsx",
+  "default_export_file": "ExportedMarkbook.xlsx",
+  "class_export_file": "ClassExports.xlsx",
+  "archive_dir": "Archive",
+  "import_dir": "import",
+  "teacher_names": [
+    "DFB",
+    "MZP"
+  ],
+  "markbook_database": "markbook.db",
+  "master_spreadsheet": "master.xlsx",
+  "forms_folder": "ms_forms_data",
+  "processed_folder": "import/msforms/processed"
+}
