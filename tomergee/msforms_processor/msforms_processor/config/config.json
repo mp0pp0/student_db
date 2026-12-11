@@ -1,0 +1,7 @@
+{
+  "master_spreadsheet": "MasterMarkbook_MZP.xlsx",
+  "forms_folder": "ms_forms_data",
+  "custom_folder": "custom_excel_data",
+  "processed_folder": "ms_forms_data_processed",
+  "markbook_database": "markbook.db"
+}
