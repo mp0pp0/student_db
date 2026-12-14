@@ -23,6 +23,7 @@ import pandas as pd
 import xlsxwriter
 from openpyxl import load_workbook
 
+from modules import custom_tests, quiz_report, spreadsheets, test_export
 from modules.change_tracking import (
     backfill_row_hashes,
     compound_key,
@@ -84,7 +85,7 @@ def configured_path(key: str, default: str) -> Path:
 DB_PATH = configured_path("database", "markbook.db")
 DB_PATH = configured_path("markbook_database", str(DB_PATH))
 MASTER_SPREADSHEET = configured_path("master_spreadsheet", "master.xlsx")
-FORMS_FOLDER = configured_path("forms_folder", "ms_forms_data")
+FORMS_FOLDER = configured_path("forms_folder", "import/msforms")
 FORMS_PROCESSED_FOLDER = configured_path("processed_folder", "import/msforms/processed")
 DEFAULT_IMPORT_FILE = configured_path("default_import_file", "MarkbookIN.xlsx")
 DEFAULT_EXPORT_FILE = configured_path("default_export_file", "ExportedMarkbook.xlsx")
@@ -92,6 +93,7 @@ CLASS_EXPORT_FILE = configured_path("class_export_file", "ClassExports.xlsx")
 ARCHIVE_DIR = configured_path("archive_dir", "Archive")
 IMPORT_DIR = configured_path("import_dir", "import")
 MARKBOOK_IMPORT_DIR = IMPORT_DIR / "markbook"
+CUSTOM_IMPORT_DIR = configured_path("custom_folder", "import/custom")
 MSFORMS_IMPORT_DIR = FORMS_FOLDER
 PROCESSED_DIR = FORMS_PROCESSED_FOLDER
 REQUIRED_DB_COLUMNS = {
@@ -636,11 +638,111 @@ def generate_combined_msforms_report(output_path: Path | None = None) -> Path:
     return output_path
 
 
+def master_path_or_error() -> Path:
+    if not MASTER_SPREADSHEET.exists():
+        raise FileNotFoundError(f"Master spreadsheet not found: {MASTER_SPREADSHEET}")
+    return MASTER_SPREADSHEET
+
+
+def next_free_path(folder: Path, stem: str) -> Path:
+    path = folder / f"{stem}.xlsx"
+    counter = 1
+    while path.exists():
+        path = folder / f"{stem}_{counter}.xlsx"
+        counter += 1
+    return path
+
+
+def import_custom_test(
+    custom_path: Path | None = None,
+    master_records: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    if custom_path is None:
+        CUSTOM_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
+        print(f"Looking for custom Excel files in: {CUSTOM_IMPORT_DIR}")
+        files = spreadsheet_files(CUSTOM_IMPORT_DIR)
+        if not files:
+            raise FileNotFoundError(f"No .xlsx files found in {CUSTOM_IMPORT_DIR}")
+        custom_path = choose_one(files)
+        if custom_path is None:
+            raise SystemExit("Import cancelled")
+    if master_records is None:
+        master_records = spreadsheets.read_master(master_path_or_error(), confirm_mapping)
+
+    ensure_database().close()
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        migrate_integer_student_ids(connection)
+        ensure_msforms_schema(connection)
+        result = custom_tests.import_custom_test(connection, Path(custom_path), master_records, confirm_mapping)
+    finally:
+        connection.close()
+
+    print(f"Test: {result['test_title']}")
+    print(f"Questions: {result['question_count']}")
+    print(f"Imported students: {result['imported_students']}")
+    print(f"Imported marks: {result['imported_marks']}")
+    if result["skipped"]:
+        print(f"Skipped (no matching student): {', '.join(result['skipped'])}")
+    return result
+
+
+def generate_quiz_report() -> Path | None:
+    """Report PRESENT/MISSING per quiz and record total points against the master."""
+    master_path = master_path_or_error()
+    files = spreadsheet_files(MSFORMS_IMPORT_DIR)
+    if not files:
+        raise FileNotFoundError(f"No .xlsx exports found in {MSFORMS_IMPORT_DIR}")
+    selected = list(dict.fromkeys(choose_many(files)))
+    if not selected:
+        return None
+
+    master_records = spreadsheets.read_master(master_path, confirm_mapping)
+    quizzes = []
+    for path in selected:
+        class_name = confirm_quiz_classname(path)
+        if class_name is None:
+            raise SystemExit("Report cancelled")
+        quizzes.append(quiz_report.read_quiz(path, extract_quiz_name(path), class_name, confirm_mapping))
+
+    stem = f"{selected[0].stem} PROCESSED" if len(selected) == 1 else f"Combined {len(selected)} quizzes PROCESSED"
+    output = next_free_path(PROCESSED_DIR, stem)
+    counts = quiz_report.build_report(master_records, quizzes, output, parse_completion_time)
+    print(f"Saved report: {output}")
+    print(f"Rows: {counts['data_rows']} | Rows to review: {counts['review_rows']}")
+
+    scores_path = quiz_report.write_quiz_scores(
+        master_path, quizzes, confirm_mapping, parse_completion_time, PROCESSED_DIR
+    )
+    if scores_path == master_path:
+        print(f"Wrote quiz scores to the master spreadsheet (backup in {PROCESSED_DIR}).")
+    else:
+        print("The master has in-cell photos or macros that saving would destroy, so it was not changed.")
+        print(f"Quiz scores written to: {scores_path}")
+    return output
+
+
+def export_test_data(output_path: Path | None = None) -> Path:
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"Database not found: {DB_PATH}")
+    output_path = Path(output_path or next_free_path(PROCESSED_DIR, "test_results_export"))
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        migrate_integer_student_ids(connection)
+        ensure_msforms_schema(connection)
+        test_export.export_test_data(connection, output_path)
+    finally:
+        connection.close()
+    print(f"Saved test data export: {output_path}")
+    return output_path
+
+
 def ensure_import_folders() -> None:
     IMPORT_DIR.mkdir(parents=True, exist_ok=True)
     MARKBOOK_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
     MSFORMS_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
     FORMS_PROCESSED_FOLDER.mkdir(parents=True, exist_ok=True)
+    CUSTOM_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def get_pending_import_files() -> list[Path]:
@@ -841,6 +943,60 @@ def test_data_processing_menu() -> None:
             print(f"Error: {exc}")
 
 
+def import_test_menu() -> None:
+    while True:
+        print(f"\n=== Import Test — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
+        print("1. Import a Microsoft Forms test")
+        print("2. Import a custom Excel test")
+        print("q. Back")
+        choice = input("Select an option: ").strip().lower()
+        if choice == "1":
+            import_msforms_test()
+        elif choice == "2":
+            import_custom_test()
+        elif choice == "q":
+            return
+        else:
+            print("Invalid menu option.")
+
+
+def import_student_menu() -> None:
+    while True:
+        print(f"\n=== Import Student — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
+        print("1. Import markbook/workbook as active teacher")
+        print("q. Back")
+        choice = input("Select an option: ").strip().lower()
+        if choice == "1":
+            import_selected_workbooks()
+        elif choice == "q":
+            return
+        else:
+            print("Invalid menu option.")
+
+
+def export_section_menu() -> None:
+    while True:
+        print(f"\n=== Export — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
+        print("1. Generate combined Microsoft Forms Excel report")
+        print("2. Export student and test data to Excel")
+        print("3. Export test data model to Excel")
+        print("4. Generate question-by-question Forms answers report")
+        print("q. Back")
+        choice = input("Select an option: ").strip().lower()
+        if choice == "1":
+            generate_quiz_report()
+        elif choice == "2":
+            export_menu()
+        elif choice == "3":
+            export_test_data()
+        elif choice == "4":
+            generate_combined_msforms_report()
+        elif choice == "q":
+            return
+        else:
+            print("Invalid menu option.")
+
+
 def menu() -> None:
     ensure_database()
     ensure_import_folders()
@@ -849,26 +1005,23 @@ def menu() -> None:
     while True:
         print(f"\n=== Markbook SQLite Menu — Teacher: {ACTIVE_TEACHER} ===")
         print("Microsoft Forms / Custom Excel Processor")
-        print("1. Import a Microsoft Forms test")
-        print("2. Import a custom Excel test")
-        print("3. Generate combined Microsoft Forms Excel report")
-        print("4. Export student and test data to Excel")
-        print("5. Configuration")
-        print("6. Change active teacher")
+        print("1. Import Test")
+        print("2. Import Student")
+        print("3. Export")
+        print("4. Configuration")
+        print("5. Change active teacher")
         print("q. Exit")
         choice = input("Select an option: ").strip().lower()
         try:
             if choice == "1":
-                import_msforms_test()
+                import_test_menu()
             elif choice == "2":
-                import_selected_workbooks()
+                import_student_menu()
             elif choice == "3":
-                generate_combined_msforms_report()
+                export_section_menu()
             elif choice == "4":
-                export_menu()
-            elif choice == "5":
                 config_menu()
-            elif choice == "6":
+            elif choice == "5":
                 select_teacher()
             elif choice == "q":
                 print("Goodbye.")
@@ -1142,7 +1295,7 @@ def worksheet_data(path: Path) -> tuple[list[str], list[dict[str, Any]]]:
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir) / path.name
         shutil.copy2(path, temp_path)
-        workbook = load_workbook(temp_path, data_only=True, read_only=True)
+        workbook = load_workbook(temp_path, data_only=True)
         try:
             worksheet = workbook.active
             if worksheet.max_row < 1:
@@ -1639,3 +1792,9 @@ def import_msforms_test(
     print(f"Imported marks: {imported_marks}")
     return result
 
+
+if __name__ == "__main__":
+    try:
+        menu()
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")

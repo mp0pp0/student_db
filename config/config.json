@@ -12,7 +12,8 @@
     "MZP"
   ],
   "markbook_database": "markbook.db",
-  "master_spreadsheet": "master.xlsx",
-  "forms_folder": "ms_forms_data",
+  "master_spreadsheet": "ExportedMarkbook_MZP.xlsx",
+  "forms_folder": "import/msforms",
+  "custom_folder": "import/custom",
   "processed_folder": "import/msforms/processed"
 }

@@ -333,13 +333,51 @@ def test_main_menu_contains_all_merged_workflows(isolated_app, monkeypatch, caps
 
     output = capsys.readouterr().out
     assert "Markbook SQLite Menu — Teacher: MZP" in output
-    assert "1. Import a Microsoft Forms test" in output
-    assert "2. Import a custom Excel test" in output
-    assert "3. Generate combined Microsoft Forms Excel report" in output
-    assert "4. Export student and test data to Excel" in output
-    assert "5. Configuration" in output
-    assert "6. Change active teacher" in output
+    assert "1. Import Test" in output
+    assert "2. Import Student" in output
+    assert "3. Export" in output
+    assert "4. Configuration" in output
+    assert "5. Change active teacher" in output
     assert "q. Exit" in output
+
+
+def test_import_test_submenu_runs_both_imports(isolated_app, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(app, "import_msforms_test", lambda: calls.append("forms"))
+    monkeypatch.setattr(app, "import_custom_test", lambda: calls.append("custom"))
+    answers = iter(["1", "2", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    app.import_test_menu()
+
+    assert calls == ["forms", "custom"]
+    assert "q. Back" in capsys.readouterr().out
+
+
+def test_import_student_submenu_runs_markbook_import(isolated_app, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(app, "import_selected_workbooks", lambda: calls.append("markbook"))
+    answers = iter(["1", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    app.import_student_menu()
+
+    assert calls == ["markbook"]
+    assert "q. Back" in capsys.readouterr().out
+
+
+def test_export_submenu_runs_every_export(isolated_app, monkeypatch, capsys):
+    calls = []
+    names = ["generate_quiz_report", "export_menu", "export_test_data", "generate_combined_msforms_report"]
+    for name in names:
+        monkeypatch.setattr(app, name, lambda name=name: calls.append(name))
+    answers = iter(["1", "2", "3", "4", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    app.export_section_menu()
+
+    assert calls == names
+    assert "q. Back" in capsys.readouterr().out
 
 
 def test_test_data_processing_submenu_contains_legacy_options(isolated_app, monkeypatch, capsys):

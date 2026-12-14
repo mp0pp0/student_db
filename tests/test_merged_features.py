@@ -1,0 +1,94 @@
+import sqlite3
+from datetime import datetime
+
+from openpyxl import Workbook, load_workbook
+from PIL import Image
+import xlsxwriter
+
+import app
+from modules import quiz_report
+
+
+def make(path, rows):
+    workbook = Workbook()
+    for row in rows:
+        workbook.active.append(row)
+    workbook.save(path)
+    return path
+
+
+MASTER = [
+    ["Forename", "Surname", "school_id", "classname", "Quiz"],
+    ["Ada", "Lovelace", "00421", "9B3CO1_B", None],
+    ["Grace", "Hopper", "00422", "9B3CO1_B", None],
+    ["Alan", "Turing", "00423", "9A3CO1_B", 7],
+]
+
+
+def quiz(tmp_path):
+    path = make(tmp_path / "forms.xlsx", [
+        ["Name", "Total points", "Completion time"],
+        ["Ada Lovelace (AL)", 8, datetime(2026, 12, 5, 10)],
+        ["Someone Else", 3, datetime(2026, 12, 5, 11)],
+    ])
+    return quiz_report.read_quiz(path, "Quiz", "9B3_Co1_b", app.confirm_mapping)
+
+
+def test_custom_import_and_test_export(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "markbook.db")
+    custom = make(tmp_path / "custom.xlsx", [
+        ["Name", "school_id", "classname", "Test title", "Question 1 label", "Question 1 mark", "Question 1 max mark"],
+        ["Ada Lovelace", "00421", "9B3CO1_B", "Networks", "IP address", 2, 3],
+        ["Nobody Known", None, None, "Networks", "IP address", 1, 3],
+    ])
+    master = [{"Forename": "Ada", "Surname": "Lovelace", "school_id": "00421", "classname": "9B3CO1_B"}]
+
+    result = app.import_custom_test(custom, master)
+    app.import_custom_test(custom, master)
+
+    assert (result["imported_students"], result["imported_marks"]) == (1, 1)
+    assert result["skipped"] == ["Nobody Known"]
+    connection = sqlite3.connect(app.DB_PATH)
+    assert connection.execute("SELECT COUNT(*) FROM TestQuestionMark").fetchone()[0] == 1
+    connection.close()
+    rows = list(load_workbook(app.export_test_data(tmp_path / "out.xlsx")).active.values)
+    assert rows[1][0] == "00421" and rows[1][7] == 2
+
+
+def test_report_statuses_and_review(tmp_path):
+    master = [dict(zip(MASTER[0][:4], row[:4])) for row in MASTER[1:]]
+    output = tmp_path / "report.xlsx"
+    counts = quiz_report.build_report(master, [quiz(tmp_path)], output, app.parse_completion_time)
+    assert counts == {"quizzes": 1, "data_rows": 2, "review_rows": 1}
+    rows = list(load_workbook(output)["Report"].values)
+    assert [(row[2], row[4], row[5]) for row in rows[1:]] == [("00421", "PRESENT", 8), ("00422", "MISSING", None)]
+
+
+def test_scores_update_master_with_backup_and_keep_other_classes(tmp_path):
+    master = make(tmp_path / "master.xlsx", MASTER)
+    target = quiz_report.write_quiz_scores(
+        master, [quiz(tmp_path)], app.confirm_mapping, app.parse_completion_time, tmp_path / "out"
+    )
+    assert target == master
+    assert [row[4] for row in list(load_workbook(master).active.values)[1:]] == [8, None, 7]
+    assert len(list((tmp_path / "out").glob("master backup *.xlsx"))) == 1
+
+
+def test_scores_never_overwrite_a_master_with_in_cell_photos(tmp_path):
+    picture = tmp_path / "photo.png"
+    Image.new("RGB", (4, 4), "red").save(picture)
+    master = tmp_path / "master.xlsx"
+    workbook = xlsxwriter.Workbook(master)
+    sheet = workbook.add_worksheet()
+    sheet.write_row(0, 0, ["Forename", "Surname", "school_id", "classname", "Photo"])
+    sheet.write_row(1, 0, ["Ada", "Lovelace", "00421", "9B3CO1_B"])
+    sheet.embed_image(1, 4, str(picture))
+    workbook.close()
+    original = master.read_bytes()
+
+    target = quiz_report.write_quiz_scores(
+        master, [quiz(tmp_path)], app.confirm_mapping, app.parse_completion_time, tmp_path / "out"
+    )
+
+    assert target != master and master.read_bytes() == original
+    assert list(load_workbook(target).active.values)[1][4:] == (None, 8)
