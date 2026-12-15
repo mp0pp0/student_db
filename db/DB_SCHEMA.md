@@ -2,7 +2,7 @@
 
 ## Overview
 
-The application uses SQLite. The configured database file is `markbook.db`, resolved from `config/config.json`.
+The application uses SQLite. The configured database file is `db/markbook.db`, resolved from `config/config.json`.
 
 The schema has three logical areas:
 

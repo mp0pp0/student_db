@@ -1,7 +1,7 @@
 {
   "DEV": true,
   "DEBUG": false,
-  "database": "markbook.db",
+  "database": "db/markbook.db",
   "default_import_file": "MarkbookIN.xlsx",
   "default_export_file": "ExportedMarkbook.xlsx",
   "class_export_file": "ClassExports.xlsx",
@@ -10,7 +10,7 @@
     "DFB",
     "MZP"
   ],
-  "markbook_database": "markbook.db",
+  "markbook_database": "db/markbook.db",
   "master_spreadsheet": "ExportedMarkbook_MZP.xlsx",
   "processed_folder": "Processed"
 }

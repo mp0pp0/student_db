@@ -82,7 +82,7 @@ def configured_path(key: str, default: str) -> Path:
     return path if path.is_absolute() else APP_DIR / path
 
 
-DB_PATH = configured_path("database", "markbook.db")
+DB_PATH = configured_path("database", "db/markbook.db")
 DB_PATH = configured_path("markbook_database", str(DB_PATH))
 MASTER_SPREADSHEET = configured_path("master_spreadsheet", "master.xlsx")
 DEFAULT_IMPORT_FILE = configured_path("default_import_file", "MarkbookIN.xlsx")
@@ -199,6 +199,7 @@ def validate_database_structure() -> None:
 
 def ensure_database() -> sqlite3.Connection:
     debug_print(f"Initialising database: {DB_PATH}")
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DB_PATH)
     connection.executescript(SCHEMA)
 
