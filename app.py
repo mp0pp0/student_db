@@ -826,95 +826,7 @@ def set_config_flag(name: str) -> None:
 
 
 def config_menu() -> None:
-    while True:
-        print("\n=== Config Menu ===")
-        print_active_teacher()
-        print("1. Initialise database")
-        print("2. Clear imported rows")
-        print("3. Check image count in exported workbook")
-        print(f"4. DEV mode [{'ON' if DEV else 'OFF'}]")
-        print(f"5. DEBUG mode [{'ON' if DEBUG else 'OFF'}]")
-        print("6. Mark student DELETE")
-        print("7. Permanently delete all status=DELETE students")
-        print("8. Change this teacher's status=UPDATE rows to CREATE")
-        print("q. Back")
-        choice = input("Select an option: ").strip().lower()
-        if choice == "1":
-            ensure_database()
-            print(f"Database ready: {DB_PATH}")
-        elif choice == "2":
-            clear_database()
-        elif choice == "3":
-            target = input(f"Workbook path [{DEFAULT_EXPORT_FILE}]: ").strip() or str(DEFAULT_EXPORT_FILE)
-            connection = sqlite3.connect(DB_PATH)
-            connection.close()
-        elif choice == "4":
-            set_config_flag("DEV")
-        elif choice == "5":
-            set_config_flag("DEBUG")
-        elif choice == "6":
-            student_pk = input("Student number: ").strip()
-            teacher_name = input("Teacher initials: ").strip()
-            class_name = input("Class name: ").strip()
-            if student_pk and teacher_name and class_name:
-                student, teacher, classname = compound_key(student_pk, teacher_name, class_name)
-                connection = sqlite3.connect(DB_PATH)
-                try:
-                    cursor = connection.execute(
-                        "UPDATE markbook_rows SET deleted_at=?, status='DELETE' WHERE school_id=? AND teachers_name=? AND classname=?",
-                        (datetime.now(UTC).isoformat(timespec="seconds"), student, teacher, classname),
-                    )
-                    connection.commit()
-                    print(f"Marked {cursor.rowcount} row(s) DELETE.")
-                finally:
-                    connection.close()
-        elif choice == "7":
-            count_connection = sqlite3.connect(DB_PATH)
-            try:
-                delete_count = count_connection.execute(
-                    "SELECT COUNT(*) FROM markbook_rows WHERE status='DELETE'"
-                ).fetchone()[0]
-            finally:
-                count_connection.close()
-
-            if delete_count == 0:
-                print("No status=DELETE students found.")
-            else:
-                confirmation = input(
-                    f"Permanently delete {delete_count} status=DELETE student row(s)? [y/N]: "
-                ).strip().lower()
-                if confirmation in {"y", "yes"}:
-                    purged = purge_deleted_rows()
-                    print(f"Permanently deleted {purged} student row(s).")
-                else:
-                    print("Purge cancelled.")
-        elif choice == "8":
-            if not ACTIVE_TEACHER:
-                print("No active teacher selected.")
-            else:
-                connection = sqlite3.connect(DB_PATH)
-                try:
-                    update_count = connection.execute(
-                        "SELECT COUNT(*) FROM markbook_rows "
-                        "WHERE status='UPDATE' AND UPPER(TRIM(teachers_name))=?",
-                        (ACTIVE_TEACHER.upper(),),
-                    ).fetchone()[0]
-                finally:
-                    connection.close()
-
-                if update_count == 0:
-                    print(f"No status=UPDATE students found for {ACTIVE_TEACHER}.")
-                else:
-                    confirmation = input(
-                        f"Change {update_count} status=UPDATE row(s) for {ACTIVE_TEACHER} to CREATE? [y/N]: "
-                    ).strip().lower()
-                    if confirmation in {"y", "yes"}:
-                        reset_count = reset_update_statuses_to_create()
-                        print(f"Changed {reset_count} row(s) to CREATE for {ACTIVE_TEACHER}.")
-                    else:
-                        print("Status reset cancelled.")
-        elif choice == "q":
-            return
+    run_menu("config")
 
 
 def test_data_processing_menu() -> None:
@@ -944,57 +856,15 @@ def test_data_processing_menu() -> None:
 
 
 def import_test_menu() -> None:
-    while True:
-        print(f"\n=== Import Test — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
-        print("1. Import a Microsoft Forms test")
-        print("2. Import a custom Excel test")
-        print("q. Back")
-        choice = input("Select an option: ").strip().lower()
-        if choice == "1":
-            import_msforms_test()
-        elif choice == "2":
-            import_custom_test()
-        elif choice == "q":
-            return
-        else:
-            print("Invalid menu option.")
+    run_menu("import.test")
 
 
 def import_student_menu() -> None:
-    while True:
-        print(f"\n=== Import Student — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
-        print("1. Import markbook/workbook as active teacher")
-        print("q. Back")
-        choice = input("Select an option: ").strip().lower()
-        if choice == "1":
-            import_selected_workbooks()
-        elif choice == "q":
-            return
-        else:
-            print("Invalid menu option.")
+    run_menu("import.student")
 
 
 def export_section_menu() -> None:
-    while True:
-        print(f"\n=== Export — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
-        print("1. Generate combined Microsoft Forms Excel report")
-        print("2. Export student and test data to Excel")
-        print("3. Export test data model to Excel")
-        print("4. Generate question-by-question Forms answers report")
-        print("q. Back")
-        choice = input("Select an option: ").strip().lower()
-        if choice == "1":
-            generate_quiz_report()
-        elif choice == "2":
-            export_menu()
-        elif choice == "3":
-            export_test_data()
-        elif choice == "4":
-            generate_combined_msforms_report()
-        elif choice == "q":
-            return
-        else:
-            print("Invalid menu option.")
+    run_menu("export")
 
 
 def menu() -> None:
@@ -1002,32 +872,7 @@ def menu() -> None:
     ensure_import_folders()
     if not ACTIVE_TEACHER:
         select_teacher()
-    while True:
-        print(f"\n=== Markbook SQLite Menu — Teacher: {ACTIVE_TEACHER} ===")
-        print("Microsoft Forms / Custom Excel Processor")
-        print("1. Import Test")
-        print("2. Import Student")
-        print("3. Export")
-        print("4. Configuration")
-        print("5. Change active teacher")
-        print("q. Exit")
-        choice = input("Select an option: ").strip().lower()
-        try:
-            if choice == "1":
-                import_test_menu()
-            elif choice == "2":
-                import_student_menu()
-            elif choice == "3":
-                export_section_menu()
-            elif choice == "4":
-                config_menu()
-            elif choice == "5":
-                select_teacher()
-            elif choice == "q":
-                print("Goodbye.")
-                break
-        except (ValueError, RuntimeError, sqlite3.Error, OSError, SystemExit) as exc:
-            print(f"Error: {exc}")
+    run_menu("main")
 
 
 ACTIVE_TEACHER: str | None = None
@@ -1112,29 +957,7 @@ def ask_export_path(default_path: Path, include_teacher: bool = True) -> Path:
 
 
 def export_menu() -> None:
-    while True:
-        print(f"\n=== Export Menu — Teacher: {ACTIVE_TEACHER} ===")
-        print("1. Export all rows for active teacher")
-        print("2. Export one sheet per class for active teacher")
-        print("3. Export all teacher data")
-        print("4. Export all teacher data by class")
-        print("q. Back")
-        choice = input("Select an option: ").strip().lower()
-
-        if choice == "1":
-            output_path = ask_export_path(DEFAULT_EXPORT_FILE)
-            export_all_rows(output_path)
-        elif choice == "2":
-            output_path = ask_export_path(CLASS_EXPORT_FILE)
-            export_by_class(output_path)
-        elif choice == "3":
-            output_path = ask_export_path(all_teachers_export_filename(DEFAULT_EXPORT_FILE), include_teacher=False)
-            export_all_rows(output_path, all_teachers=True)
-        elif choice == "4":
-            output_path = ask_export_path(all_teachers_export_filename(CLASS_EXPORT_FILE), include_teacher=False)
-            export_by_class(output_path, all_teachers=True)
-        elif choice == "q":
-            return
+    run_menu("export.data")
 
 
 def show_record_history(student_pk: str, teacher_code: str, class_name: str) -> None:
@@ -1793,8 +1616,322 @@ def import_msforms_test(
     return result
 
 
-if __name__ == "__main__":
+# ---------------------------------------------------------------------------
+# Menu codes
+#
+# Every menu entry has a unique, stable, hierarchical code:
+#
+#     <area>.<group>.<action>      e.g. import.test.msforms, config.mode.dev
+#
+# Codes can be typed at any menu prompt instead of the number, and can be
+# passed on the command line to run an entry directly:
+#
+#     python app.py import.test.msforms --teacher MZP
+#     python app.py --list
+#
+# Entries that open a submenu use the submenu's code (import.test, export, ...).
+# ---------------------------------------------------------------------------
+
+# menu code -> (title, subtitle, [(entry code, label), ...], quit label)
+MENUS: dict[str, tuple[str, str | None, list[tuple[str, str]], str]] = {
+    "main": (
+        "Markbook SQLite Menu",
+        "Microsoft Forms / Custom Excel Processor",
+        [
+            ("import.test", "Import Test"),
+            ("import.student", "Import Student"),
+            ("export", "Export"),
+            ("config", "Configuration"),
+            ("teacher.change", "Change active teacher"),
+        ],
+        "Exit",
+    ),
+    "import.test": (
+        "Import Test",
+        None,
+        [
+            ("import.test.msforms", "Import a Microsoft Forms test"),
+            ("import.test.custom", "Import a custom Excel test"),
+        ],
+        "Back",
+    ),
+    "import.student": (
+        "Import Student",
+        None,
+        [("import.student.markbook", "Import markbook/workbook as active teacher")],
+        "Back",
+    ),
+    "export": (
+        "Export",
+        None,
+        [
+            ("export.report.quiz", "Generate combined Microsoft Forms Excel report"),
+            ("export.data", "Export student and test data to Excel"),
+            ("export.test-model", "Export test data model to Excel"),
+            ("export.report.forms-answers", "Generate question-by-question Forms answers report"),
+        ],
+        "Back",
+    ),
+    "export.data": (
+        "Export Menu",
+        None,
+        [
+            ("export.data.teacher-rows", "Export all rows for active teacher"),
+            ("export.data.teacher-classes", "Export one sheet per class for active teacher"),
+            ("export.data.all-rows", "Export all teacher data"),
+            ("export.data.all-classes", "Export all teacher data by class"),
+        ],
+        "Back",
+    ),
+    "config": (
+        "Config Menu",
+        None,
+        [
+            ("config.db.init", "Initialise database"),
+            ("config.db.clear", "Clear imported rows"),
+            ("config.db.check-images", "Check image count in exported workbook"),
+            ("config.mode.dev", "DEV mode [{dev}]"),
+            ("config.mode.debug", "DEBUG mode [{debug}]"),
+            ("config.student.mark-delete", "Mark student DELETE"),
+            ("config.student.purge-deleted", "Permanently delete all status=DELETE students"),
+            ("config.student.reset-updates", "Change this teacher's status=UPDATE rows to CREATE"),
+        ],
+        "Back",
+    ),
+}
+
+# Leaf code -> name of the module-level function that runs it. Names are looked
+# up when the entry runs, so the functions can be defined anywhere in this file.
+ACTIONS: dict[str, str] = {
+    "teacher.change": "select_teacher",
+    "export.data": "export_menu",
+    "import.test.msforms": "import_msforms_test",
+    "import.test.custom": "import_custom_test",
+    "import.student.markbook": "import_selected_workbooks",
+    "export.report.quiz": "generate_quiz_report",
+    "export.test-model": "export_test_data",
+    "export.report.forms-answers": "generate_combined_msforms_report",
+    "export.data.teacher-rows": "action_export_teacher_rows",
+    "export.data.teacher-classes": "action_export_teacher_classes",
+    "export.data.all-rows": "action_export_all_rows",
+    "export.data.all-classes": "action_export_all_classes",
+    "config.db.init": "action_init_database",
+    "config.db.clear": "clear_database",
+    "config.db.check-images": "action_check_images",
+    "config.mode.dev": "action_toggle_dev",
+    "config.mode.debug": "action_toggle_debug",
+    "config.student.mark-delete": "action_mark_student_delete",
+    "config.student.purge-deleted": "action_purge_deleted",
+    "config.student.reset-updates": "action_reset_updates",
+}
+
+
+def action_export_teacher_rows() -> None:
+    export_all_rows(ask_export_path(DEFAULT_EXPORT_FILE))
+
+
+def action_export_teacher_classes() -> None:
+    export_by_class(ask_export_path(CLASS_EXPORT_FILE))
+
+
+def action_export_all_rows() -> None:
+    output_path = ask_export_path(all_teachers_export_filename(DEFAULT_EXPORT_FILE), include_teacher=False)
+    export_all_rows(output_path, all_teachers=True)
+
+
+def action_export_all_classes() -> None:
+    output_path = ask_export_path(all_teachers_export_filename(CLASS_EXPORT_FILE), include_teacher=False)
+    export_by_class(output_path, all_teachers=True)
+
+
+def action_init_database() -> None:
+    ensure_database()
+    print(f"Database ready: {DB_PATH}")
+
+
+def action_check_images() -> None:
+    input(f"Workbook path [{DEFAULT_EXPORT_FILE}]: ")
+    connection = sqlite3.connect(DB_PATH)
+    connection.close()
+
+
+def action_toggle_dev() -> None:
+    set_config_flag("DEV")
+
+
+def action_toggle_debug() -> None:
+    set_config_flag("DEBUG")
+
+
+def action_mark_student_delete() -> None:
+    student_pk = input("Student number: ").strip()
+    teacher_name = input("Teacher initials: ").strip()
+    class_name = input("Class name: ").strip()
+    if not (student_pk and teacher_name and class_name):
+        return
+    student, teacher, classname = compound_key(student_pk, teacher_name, class_name)
+    connection = sqlite3.connect(DB_PATH)
     try:
-        menu()
+        cursor = connection.execute(
+            "UPDATE markbook_rows SET deleted_at=?, status='DELETE' WHERE school_id=? AND teachers_name=? AND classname=?",
+            (datetime.now(UTC).isoformat(timespec="seconds"), student, teacher, classname),
+        )
+        connection.commit()
+        print(f"Marked {cursor.rowcount} row(s) DELETE.")
+    finally:
+        connection.close()
+
+
+def action_purge_deleted() -> None:
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        delete_count = connection.execute(
+            "SELECT COUNT(*) FROM markbook_rows WHERE status='DELETE'"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    if delete_count == 0:
+        print("No status=DELETE students found.")
+        return
+    confirmation = input(
+        f"Permanently delete {delete_count} status=DELETE student row(s)? [y/N]: "
+    ).strip().lower()
+    if confirmation in {"y", "yes"}:
+        print(f"Permanently deleted {purge_deleted_rows()} student row(s).")
+    else:
+        print("Purge cancelled.")
+
+
+def action_reset_updates() -> None:
+    if not ACTIVE_TEACHER:
+        print("No active teacher selected.")
+        return
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        update_count = connection.execute(
+            "SELECT COUNT(*) FROM markbook_rows "
+            "WHERE status='UPDATE' AND UPPER(TRIM(teachers_name))=?",
+            (ACTIVE_TEACHER.upper(),),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    if update_count == 0:
+        print(f"No status=UPDATE students found for {ACTIVE_TEACHER}.")
+        return
+    confirmation = input(
+        f"Change {update_count} status=UPDATE row(s) for {ACTIVE_TEACHER} to CREATE? [y/N]: "
+    ).strip().lower()
+    if confirmation in {"y", "yes"}:
+        reset_count = reset_update_statuses_to_create()
+        print(f"Changed {reset_count} row(s) to CREATE for {ACTIVE_TEACHER}.")
+    else:
+        print("Status reset cancelled.")
+
+
+def all_menu_codes() -> list[tuple[str, str]]:
+    """Every runnable code with its label, in menu order (for --list)."""
+    result: list[tuple[str, str]] = []
+
+    def walk(menu_code: str, path: str) -> None:
+        for code, label in MENUS[menu_code][2]:
+            full = f"{path} > {label.format(dev='', debug='').strip(' []')}" if path else label.format(dev="", debug="").strip(" []")
+            result.append((code, full))
+            if code in MENUS:
+                walk(code, full)
+
+    walk("main", "")
+    return result
+
+
+def run_entry(code: str) -> None:
+    """Run one menu entry by code: a submenu or a leaf action."""
+    if code in ACTIONS:
+        globals()[ACTIONS[code]]()
+    elif code in MENUS:
+        run_menu(code)
+    else:
+        raise ValueError(f"Unknown menu code: {code}")
+
+
+def run_menu(menu_code: str) -> None:
+    title, subtitle, entries, quit_label = MENUS[menu_code]
+    codes = [code for code, _ in entries]
+    while True:
+        teacher = ACTIVE_TEACHER or "Not selected"
+        if menu_code == "config":
+            print(f"\n=== {title} ===")
+            print_active_teacher()
+        else:
+            print(f"\n=== {title} — Teacher: {teacher} ===")
+        if subtitle:
+            print(subtitle)
+        for number, (code, label) in enumerate(entries, start=1):
+            label = label.format(dev="ON" if DEV else "OFF", debug="ON" if DEBUG else "OFF")
+            print(f"{number}. {label} [{code}]")
+        print(f"q. {quit_label}")
+
+        choice = input("Select an option (number or code): ").strip().lower()
+        if choice.isdigit() and 1 <= int(choice) <= len(codes):
+            choice = codes[int(choice) - 1]
+        try:
+            if choice == "q":
+                if menu_code == "main":
+                    print("Goodbye.")
+                return
+            if choice in codes:
+                run_entry(choice)
+            else:
+                print("Invalid menu option.")
+        except (ValueError, RuntimeError, sqlite3.Error, OSError, SystemExit) as exc:
+            print(f"Error: {exc}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Markbook workflow. With no code, opens the interactive menu.",
+    )
+    parser.add_argument("code", nargs="?", help="menu code to run, e.g. import.test.msforms (see --list)")
+    parser.add_argument("--list", action="store_true", help="list every menu code and exit")
+    parser.add_argument("--teacher", help="active teacher (skips the teacher prompt)")
+    args = parser.parse_args(argv)
+
+    if args.list:
+        for code, path in all_menu_codes():
+            print(f"{code:<34}{path}")
+        return 0
+
+    code = args.code.strip().lower() if args.code else None
+    if code and code not in MENUS and code not in ACTIONS:
+        parser.error(f"unknown menu code {code!r}; use --list to see valid codes")
+
+    global ACTIVE_TEACHER
+    if args.teacher:
+        matches = [name for name in VALID_TEACHER_NAMES if name.casefold() == args.teacher.strip().casefold()]
+        if not matches:
+            parser.error(f"unknown teacher {args.teacher!r}; valid: {', '.join(VALID_TEACHER_NAMES)}")
+        ACTIVE_TEACHER = matches[0]
+
+    try:
+        if code is None or code == "main":
+            menu()
+        else:
+            ensure_database().close()
+            ensure_import_folders()
+            if not ACTIVE_TEACHER:
+                select_teacher()
+            run_entry(code)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
+        return 130
+    except (ValueError, RuntimeError, sqlite3.Error, OSError, SystemExit) as exc:
+        print(f"Error: {exc}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
