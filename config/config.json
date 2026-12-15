@@ -11,6 +11,5 @@
     "MZP"
   ],
   "markbook_database": "db/markbook.db",
-  "master_spreadsheet": "ExportedMarkbook_MZP.xlsx",
   "processed_folder": "Processed"
 }

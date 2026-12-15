@@ -57,3 +57,51 @@ def test_msforms_import_updates_test_and_marks(tmp_path, monkeypatch, capsys):
     assert connection.execute("SELECT COUNT(*) FROM Test").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM TestQuestion").fetchone()[0] == 1
     connection.close()
+
+
+MASTER = [
+    {"Forename": "Andrei", "Surname": "Blinov", "school_id": "00421", "classname": "9B3_CO1_B"},
+    {"Forename": "Ada", "Surname": "Lovelace", "school_id": "00422", "classname": "9B3_CO1_B"},
+]
+
+
+def _forms_file(tmp_path, names):
+    workbook = tmp_path / "Y9 Maths (9B3_Co1_b 2026-27)(1-22).xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Name", "Total points", "Completion time", "What is 1 + 1?", "Points - What is 1 + 1?"])
+    for name in names:
+        ws.append([name, 1, datetime(2026, 12, 2, 10, 0), "2", 1])
+    wb.save(workbook)
+    return workbook
+
+
+def test_suggest_match_finds_typo_but_not_strangers():
+    assert app.suggest_forms_match("Andrew Blinov (X - 9R2)", MASTER)["school_id"] == "00421"
+    assert app.suggest_forms_match("Someone Else", MASTER) is None
+    assert app.suggest_forms_match("Andrew Blinov", MASTER, exclude={"00421"}) is None
+
+
+def test_fuzzy_match_accepted_imports_student(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "markbook.db")
+    monkeypatch.setattr(app, "confirm_quiz_classname", lambda path: "9B3_Co1_b")
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+
+    result = app.import_msforms_test(_forms_file(tmp_path, ["Andrew Blinov (X - 9R2)", "Ada Lovelace"]), MASTER)
+
+    assert result["imported_students"] == 2
+    assert result["unmatched"] == []
+    assert "WARNING" not in capsys.readouterr().out
+
+
+def test_fuzzy_match_declined_is_reported(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "markbook.db")
+    monkeypatch.setattr(app, "confirm_quiz_classname", lambda path: "9B3_Co1_b")
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+
+    result = app.import_msforms_test(_forms_file(tmp_path, ["Andrew Blinov (X - 9R2)", "Nobody Known"]), MASTER)
+
+    assert result["imported_students"] == 0
+    assert result["unmatched"] == ["Andrew Blinov (X - 9R2)", "Nobody Known"]
+    output = capsys.readouterr().out
+    assert "2 response(s) not matched" in output and "Nobody Known" in output

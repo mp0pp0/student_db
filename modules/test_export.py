@@ -1,7 +1,8 @@
 """Export the test model (every student against every question) as one flat table.
 
-Each row also carries the student's name and form details, taken from the
-markbook import (the most recent non-deleted record for that student).
+Each row also carries the student's name, class(es) and form details, taken
+from the markbook rows in the database (non-deleted records only). A student
+in more than one class gets all their classes, comma-separated.
 """
 
 from __future__ import annotations
@@ -16,24 +17,30 @@ from openpyxl.styles import Font
 STUDENT_FIELDS = ["Forename", "Surname", "Form", "Form Tutor Initials"]
 
 HEADERS = [
-    "student_id", "forename", "surname", "form", "form_tutor", "test_id", "test_title", "question_id",
+    "student_id", "forename", "surname", "classname", "form", "form_tutor", "test_id", "test_title", "question_id",
     "question_label", "display_order", "max_mark", "mark_awarded", "student_answer",
 ]
 
 
 def student_details(connection: sqlite3.Connection) -> dict[str, list[str]]:
-    """student_id -> [forename, surname, form, form tutor] from the markbook rows."""
+    """student_id -> [forename, surname, classname(s), form, form tutor] from the markbook rows."""
     has_table = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='markbook_rows'"
     ).fetchone()
     if not has_table:
         return {}
     details: dict[str, list[str]] = {}
-    for school_id, payload in connection.execute(
-        "SELECT school_id, row_data_json FROM markbook_rows WHERE status != 'DELETE' ORDER BY id"
+    classes: dict[str, set[str]] = {}
+    for school_id, classname, payload in connection.execute(
+        "SELECT school_id, classname, row_data_json FROM markbook_rows WHERE status != 'DELETE' ORDER BY id"
     ):
         data = json.loads(payload)
-        details[str(school_id)] = [str(data.get(field) or "").strip() for field in STUDENT_FIELDS]
+        key = str(school_id)
+        classes.setdefault(key, set()).add(str(classname or "").strip())
+        forename, surname, form, tutor = (str(data.get(field) or "").strip() for field in STUDENT_FIELDS)
+        details[key] = [forename, surname, "", form, tutor]
+    for key, names in classes.items():
+        details[key][2] = ", ".join(sorted(name for name in names if name))
     return details
 
 
@@ -52,7 +59,7 @@ def export_test_data(connection: sqlite3.Connection, output: Path) -> Path:
     ).fetchall()
 
     details = student_details(connection)
-    blank = [""] * len(STUDENT_FIELDS)
+    blank = [""] * 5
 
     workbook = Workbook()
     sheet = workbook.active

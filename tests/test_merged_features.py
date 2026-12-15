@@ -60,7 +60,7 @@ def test_test_export_includes_student_name_and_form(tmp_path, monkeypatch):
 
     rows = list(load_workbook(app.export_test_data(tmp_path / "out.xlsx")).active.values)
 
-    assert rows[1][:5] == ("00421", "Ada", "Lovelace", "9S2", "XYZ")
+    assert rows[1][:6] == ("00421", "Ada", "Lovelace", "9B3CO1_B", "9S2", "XYZ")
 
 
 def test_custom_import_and_test_export(tmp_path, monkeypatch):
@@ -81,7 +81,7 @@ def test_custom_import_and_test_export(tmp_path, monkeypatch):
     assert connection.execute("SELECT COUNT(*) FROM TestQuestionMark").fetchone()[0] == 1
     connection.close()
     rows = list(load_workbook(app.export_test_data(tmp_path / "out.xlsx")).active.values)
-    assert rows[0][:5] == ("student_id", "forename", "surname", "form", "form_tutor")
+    assert rows[0][:6] == ("student_id", "forename", "surname", "classname", "form", "form_tutor")
     assert rows[1][0] == "00421" and rows[1][mark_column(rows)] == 2
 
 
@@ -122,3 +122,23 @@ def test_scores_never_overwrite_a_master_with_in_cell_photos(tmp_path):
 
     assert target != master and master.read_bytes() == original
     assert list(load_workbook(target).active.values)[1][4:] == (None, 8)
+
+
+def test_master_records_come_from_the_database(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "db" / "markbook.db")
+    app.ensure_database().close()
+    connection = sqlite3.connect(app.DB_PATH)
+    connection.executemany(
+        "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, status, source_workbook, "
+        "source_sheet, source_row, row_data_json, imported_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("00421", "9B3CO1_B", "MZP", "d", "CREATE", "w", "s", 2, '{"Forename":"Ada","Surname":"Lovelace"}', "t"),
+            ("00422", "9B3CO1_B", "MZP", "d", "DELETE", "w", "s", 3, '{"Forename":"Gone","Surname":"Student"}', "t"),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    assert app.read_master_from_db() == [
+        {"Forename": "Ada", "Surname": "Lovelace", "school_id": "00421", "classname": "9B3CO1_B"}
+    ]

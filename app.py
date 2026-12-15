@@ -16,6 +16,7 @@ import sqlite3
 import tempfile
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ import pandas as pd
 import xlsxwriter
 from openpyxl import load_workbook
 
-from modules import custom_tests, spreadsheets, test_export
+from modules import custom_tests, test_export
 from modules.change_tracking import (
     backfill_row_hashes,
     compound_key,
@@ -84,7 +85,6 @@ def configured_path(key: str, default: str) -> Path:
 
 DB_PATH = configured_path("database", "db/markbook.db")
 DB_PATH = configured_path("markbook_database", str(DB_PATH))
-MASTER_SPREADSHEET = configured_path("master_spreadsheet", "master.xlsx")
 DEFAULT_IMPORT_FILE = configured_path("default_import_file", "MarkbookIN.xlsx")
 DEFAULT_EXPORT_FILE = configured_path("default_export_file", "ExportedMarkbook.xlsx")
 CLASS_EXPORT_FILE = configured_path("class_export_file", "ClassExports.xlsx")
@@ -104,7 +104,7 @@ STUDENT_EXPORT_DIRS = {
     "currentteacher.singlesheet": STUDENT_DETAILS_DIR / "Export" / "CurrentTeacher" / "SingleSheetForAllClasses",
     "currentteacher.sheetperclass": STUDENT_DETAILS_DIR / "Export" / "CurrentTeacher" / "SheetPerClass",
 }
-# Files that have been imported, and backups of the master spreadsheet.
+# Markbook workbooks that have been imported.
 PROCESSED_DIR = configured_path("processed_folder", "Processed")
 REQUIRED_DB_COLUMNS = {
     "id",
@@ -649,10 +649,30 @@ def generate_combined_msforms_report(output_path: Path | None = None) -> Path:
     return output_path
 
 
-def master_path_or_error() -> Path:
-    if not MASTER_SPREADSHEET.exists():
-        raise FileNotFoundError(f"Master spreadsheet not found: {MASTER_SPREADSHEET}")
-    return MASTER_SPREADSHEET
+def read_master_from_db() -> list[dict[str, str]]:
+    """Student records (name, school_id, class) from the markbook rows in the database."""
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"Database not found: {DB_PATH}")
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        rows = connection.execute(
+            "SELECT school_id, classname, row_data_json FROM markbook_rows WHERE status != 'DELETE' ORDER BY id"
+        ).fetchall()
+    finally:
+        connection.close()
+
+    records: dict[tuple[str, str], dict[str, str]] = {}
+    for school_id, classname, payload in rows:
+        data = json.loads(payload)
+        records[(str(school_id), str(classname))] = {
+            "Forename": str(data.get("Forename") or "").strip(),
+            "Surname": str(data.get("Surname") or "").strip(),
+            "school_id": str(school_id or "").strip(),
+            "classname": str(classname or "").strip(),
+        }
+    if not records:
+        raise ValueError("No students in the database. Import student details first (Student Details > Import).")
+    return list(records.values())
 
 
 def next_free_path(folder: Path, stem: str) -> Path:
@@ -678,7 +698,7 @@ def import_custom_test(
         if custom_path is None:
             raise SystemExit("Import cancelled")
     if master_records is None:
-        master_records = spreadsheets.read_master(master_path_or_error(), confirm_mapping)
+        master_records = read_master_from_db()
 
     ensure_database().close()
     connection = sqlite3.connect(DB_PATH)
@@ -1112,20 +1132,6 @@ def school_id_text(value: Any) -> str:
     return str(value).strip()
 
 
-def read_master(path: Path) -> list[dict[str, Any]]:
-    headings, rows = worksheet_data(path)
-    mapping = confirm_mapping(["Forename", "Surname", "school_id", "classname"], headings)
-    result: list[dict[str, Any]] = []
-    for row in rows:
-        result.append({
-            "Forename": str(row.get(headings[mapping["Forename"]], "") or "").strip(),
-            "Surname": str(row.get(headings[mapping["Surname"]], "") or "").strip(),
-            "school_id": school_id_text(row.get(headings[mapping["school_id"]])),
-            "classname": str(row.get(headings[mapping["classname"]], "") or "").strip(),
-        })
-    return result
-
-
 def read_forms(path: Path) -> tuple[list[str], list[dict[str, Any]], dict[str, int]]:
     headings, rows = worksheet_data(path)
     mapping = confirm_mapping(["Name", "Total points", "Completion time"], headings)
@@ -1280,6 +1286,47 @@ def match_forms_name(name: Any, master_records: list[dict[str, Any]]) -> str | N
     return matches[0]
 
 
+FUZZY_MATCH_THRESHOLD = 0.85
+
+
+def _name_key(value: Any) -> str:
+    return " ".join(sorted(_name_words(value).elements()))
+
+
+def suggest_forms_match(
+    name: Any, master_records: list[dict[str, Any]], exclude: set[str] = frozenset()
+) -> dict[str, Any] | None:
+    """Closest student to a Forms name that did not match exactly, or None.
+
+    Only a clear winner is suggested: similarity must reach FUZZY_MATCH_THRESHOLD
+    and beat the runner-up. Students in `exclude` (already matched) are skipped.
+    """
+    key = _name_key(name)
+    if not key:
+        return None
+    scored = []
+    for record in master_records:
+        school_id = school_id_text(record.get("school_id"))
+        if not school_id or school_id in exclude:
+            continue
+        candidate = _name_key(f"{record.get('Forename', '')} {record.get('Surname', '')}")
+        scored.append((SequenceMatcher(None, key, candidate).ratio(), record))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if not scored or scored[0][0] < FUZZY_MATCH_THRESHOLD:
+        return None
+    if len(scored) > 1 and scored[1][0] >= scored[0][0]:
+        return None
+    return scored[0][1]
+
+
+def confirm_fuzzy_match(name: Any, record: dict[str, Any]) -> bool:
+    answer = input(
+        f"No exact match for '{name}'. Use {record['Forename']} {record['Surname']} "
+        f"({record['school_id']}, {record['classname']})? [y/N]: "
+    ).strip().lower()
+    return answer in {"y", "yes"}
+
+
 def filter_master_by_class(master_records: list[dict[str, Any]], classname: str | None) -> list[dict[str, Any]]:
     if not classname:
         return list(master_records)
@@ -1409,10 +1456,7 @@ def import_msforms_test(
         raise FileNotFoundError(f"Forms workbook not found: {forms_path}")
 
     if master_records is None:
-        master_path = MASTER_SPREADSHEET
-        if not master_path.exists():
-            raise FileNotFoundError(f"Master spreadsheet not found: {master_path}")
-        master_records = read_master(master_path)
+        master_records = read_master_from_db()
 
     headings, responses, forms_mapping = read_forms(forms_path)
     name_heading = headings[forms_mapping["Name"]]
@@ -1424,7 +1468,7 @@ def import_msforms_test(
         raise SystemExit("Import cancelled")
     filtered_master = filter_master_by_class(master_records, class_name)
     if not filtered_master:
-        raise ValueError(f"No master students found for class '{class_name}'")
+        raise ValueError(f"No students in the database for class '{class_name}'")
 
     questions = extract_test_questions(headings)
     if not questions:
@@ -1441,10 +1485,28 @@ def import_msforms_test(
 
     test_title = extract_quiz_name(forms_path)
 
-    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for response in responses:
+    # Pass 1: exact name matches.
+    matched: list[tuple[dict[str, Any], str | None]] = [
+        (response, match_forms_name(response.get(name_heading), filtered_master))
+        for response in responses
+    ]
+    # Pass 2: for the rest, offer the closest unmatched student in the class (typos etc.).
+    taken = {school_id for _, school_id in matched if school_id}
+    resolved: list[tuple[dict[str, Any], str | None]] = []
+    unmatched: list[str] = []
+    for response, school_id in matched:
         name_value = response.get(name_heading)
-        school_id = match_forms_name(name_value, filtered_master)
+        if not school_id:
+            suggestion = suggest_forms_match(name_value, filtered_master, exclude=taken)
+            if suggestion and confirm_fuzzy_match(name_value, suggestion):
+                school_id = school_id_text(suggestion["school_id"])
+                taken.add(school_id)
+        if not school_id:
+            unmatched.append(str(name_value or "").strip() or "(blank name)")
+        resolved.append((response, school_id))
+
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for response, school_id in resolved:
         if school_id:
             grouped[school_id].append({
                 **response,
@@ -1532,11 +1594,16 @@ def import_msforms_test(
         "question_count": len(questions),
         "imported_students": len(selected_by_student),
         "imported_marks": imported_marks,
+        "unmatched": unmatched,
     }
     print(f"Test: {test_title}")
     print(f"Questions: {len(questions)}")
     print(f"Imported students: {len(selected_by_student)}")
     print(f"Imported marks: {imported_marks}")
+    if unmatched:
+        print(f"WARNING: {len(unmatched)} response(s) not matched to a student in {class_name} and NOT imported:")
+        for name in unmatched:
+            print(f"  - {name}")
     return result
 
 
