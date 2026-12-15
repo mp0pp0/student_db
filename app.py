@@ -85,17 +85,27 @@ def configured_path(key: str, default: str) -> Path:
 DB_PATH = configured_path("database", "markbook.db")
 DB_PATH = configured_path("markbook_database", str(DB_PATH))
 MASTER_SPREADSHEET = configured_path("master_spreadsheet", "master.xlsx")
-FORMS_FOLDER = configured_path("forms_folder", "import/msforms")
-FORMS_PROCESSED_FOLDER = configured_path("processed_folder", "import/msforms/processed")
 DEFAULT_IMPORT_FILE = configured_path("default_import_file", "MarkbookIN.xlsx")
 DEFAULT_EXPORT_FILE = configured_path("default_export_file", "ExportedMarkbook.xlsx")
 CLASS_EXPORT_FILE = configured_path("class_export_file", "ClassExports.xlsx")
 ARCHIVE_DIR = configured_path("archive_dir", "Archive")
-IMPORT_DIR = configured_path("import_dir", "import")
-MARKBOOK_IMPORT_DIR = IMPORT_DIR / "markbook"
-CUSTOM_IMPORT_DIR = configured_path("custom_folder", "import/custom")
-MSFORMS_IMPORT_DIR = FORMS_FOLDER
-PROCESSED_DIR = FORMS_PROCESSED_FOLDER
+
+# Working folders are named after the menu entries that use them, so they are
+# easy to find: <Menu>/<Submenu>/<Entry>.
+STUDENT_DETAILS_DIR = APP_DIR / "StudentDetails"
+STUDENT_TEST_DATA_DIR = APP_DIR / "StudentTestData"
+MARKBOOK_IMPORT_DIR = STUDENT_DETAILS_DIR / "Import" / "FromMarkbook"
+MSFORMS_IMPORT_DIR = STUDENT_TEST_DATA_DIR / "Import" / "FromMSForms"
+CUSTOM_IMPORT_DIR = STUDENT_TEST_DATA_DIR / "Import" / "FromCustom"
+TEST_EXPORT_DIR = STUDENT_TEST_DATA_DIR / "Export" / "StudentAndTestData"
+STUDENT_EXPORT_DIRS = {
+    "allteachers.singlesheet": STUDENT_DETAILS_DIR / "Export" / "AllTeachers" / "SingleSheetForAllClasses",
+    "allteachers.sheetperclass": STUDENT_DETAILS_DIR / "Export" / "AllTeachers" / "SheetPerClass",
+    "currentteacher.singlesheet": STUDENT_DETAILS_DIR / "Export" / "CurrentTeacher" / "SingleSheetForAllClasses",
+    "currentteacher.sheetperclass": STUDENT_DETAILS_DIR / "Export" / "CurrentTeacher" / "SheetPerClass",
+}
+# Files that have been imported, and backups of the master spreadsheet.
+PROCESSED_DIR = configured_path("processed_folder", "Processed")
 REQUIRED_DB_COLUMNS = {
     "id",
     "school_id",
@@ -706,7 +716,7 @@ def generate_quiz_report() -> Path | None:
         quizzes.append(quiz_report.read_quiz(path, extract_quiz_name(path), class_name, confirm_mapping))
 
     stem = f"{selected[0].stem} PROCESSED" if len(selected) == 1 else f"Combined {len(selected)} quizzes PROCESSED"
-    output = next_free_path(PROCESSED_DIR, stem)
+    output = next_free_path(TEST_EXPORT_DIR, stem)
     counts = quiz_report.build_report(master_records, quizzes, output, parse_completion_time)
     print(f"Saved report: {output}")
     print(f"Rows: {counts['data_rows']} | Rows to review: {counts['review_rows']}")
@@ -725,7 +735,7 @@ def generate_quiz_report() -> Path | None:
 def export_test_data(output_path: Path | None = None) -> Path:
     if not DB_PATH.exists():
         raise FileNotFoundError(f"Database not found: {DB_PATH}")
-    output_path = Path(output_path or next_free_path(PROCESSED_DIR, "test_results_export"))
+    output_path = Path(output_path or next_free_path(TEST_EXPORT_DIR, "test_results_export"))
     connection = sqlite3.connect(DB_PATH)
     try:
         migrate_integer_student_ids(connection)
@@ -738,11 +748,15 @@ def export_test_data(output_path: Path | None = None) -> Path:
 
 
 def ensure_import_folders() -> None:
-    IMPORT_DIR.mkdir(parents=True, exist_ok=True)
-    MARKBOOK_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
-    MSFORMS_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
-    FORMS_PROCESSED_FOLDER.mkdir(parents=True, exist_ok=True)
-    CUSTOM_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
+    for folder in (
+        MARKBOOK_IMPORT_DIR,
+        MSFORMS_IMPORT_DIR,
+        CUSTOM_IMPORT_DIR,
+        TEST_EXPORT_DIR,
+        PROCESSED_DIR,
+        *STUDENT_EXPORT_DIRS.values(),
+    ):
+        folder.mkdir(parents=True, exist_ok=True)
 
 
 def get_pending_import_files() -> list[Path]:
@@ -829,49 +843,9 @@ def config_menu() -> None:
     run_menu("config")
 
 
-def test_data_processing_menu() -> None:
-    while True:
-        print(f"\n=== Test Data Import and Processing — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
-        print("1. Import markbook/workbook as active teacher")
-        print("2. Change active teacher")
-        print("3. Configuration")
-        print("4. Export student and test data to Excel")
-        print("q. Back")
-        choice = input("Select an option: ").strip().lower()
-        try:
-            if choice == "1":
-                import_selected_workbooks()
-            elif choice == "2":
-                select_teacher()
-            elif choice == "3":
-                config_menu()
-            elif choice == "4":
-                export_menu()
-            elif choice == "q":
-                return
-            else:
-                print("Invalid menu option.")
-        except (ValueError, RuntimeError, sqlite3.Error, OSError, SystemExit) as exc:
-            print(f"Error: {exc}")
-
-
-def import_test_menu() -> None:
-    run_menu("import.test")
-
-
-def import_student_menu() -> None:
-    run_menu("import.student")
-
-
-def export_section_menu() -> None:
-    run_menu("export")
-
-
 def menu() -> None:
     ensure_database()
     ensure_import_folders()
-    if not ACTIVE_TEACHER:
-        select_teacher()
     run_menu("main")
 
 
@@ -954,10 +928,6 @@ def ask_export_path(default_path: Path, include_teacher: bool = True) -> Path:
     if not output_path.suffix:
         output_path = output_path.with_suffix(".xlsx")
     return output_path
-
-
-def export_menu() -> None:
-    run_menu("export.data")
 
 
 def show_record_history(student_pk: str, teacher_code: str, class_name: str) -> None:
@@ -1617,130 +1587,156 @@ def import_msforms_test(
 
 
 # ---------------------------------------------------------------------------
-# Menu codes
+# Menus and menu codes
 #
-# Every menu entry has a unique, stable, hierarchical code:
+# Every menu entry has a unique, stable, hierarchical code that mirrors its
+# place in the menu tree, e.g. studentdetails.export.currentteacher.sheetperclass.
+# Codes can be typed at any menu prompt instead of the number, or passed on the
+# command line to run an entry directly:
 #
-#     <area>.<group>.<action>      e.g. import.test.msforms, config.mode.dev
-#
-# Codes can be typed at any menu prompt instead of the number, and can be
-# passed on the command line to run an entry directly:
-#
-#     python app.py import.test.msforms --teacher MZP
+#     python app.py studenttestdata.import.msforms --teacher MZP
 #     python app.py --list
 #
-# Entries that open a submenu use the submenu's code (import.test, export, ...).
+# An entry that opens a submenu uses the submenu's code.
 # ---------------------------------------------------------------------------
 
-# menu code -> (title, subtitle, [(entry code, label), ...], quit label)
-MENUS: dict[str, tuple[str, str | None, list[tuple[str, str]], str]] = {
+# menu code -> (title, [(entry code, label), ...], quit label)
+# Labels may use {teacher}, {dev} and {debug}.
+MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "main": (
         "Markbook SQLite Menu",
-        "Microsoft Forms / Custom Excel Processor",
         [
-            ("import.test", "Import Test"),
-            ("import.student", "Import Student"),
-            ("export", "Export"),
-            ("config", "Configuration"),
-            ("teacher.change", "Change active teacher"),
+            ("studentdetails", "Student Details"),
+            ("studenttestdata", "Student Test Data"),
+            ("init", "Init"),
+            ("config", "Config"),
         ],
         "Exit",
     ),
-    "import.test": (
-        "Import Test",
-        None,
+    "studentdetails": (
+        "Student Details",
+        [("studentdetails.import", "Import"), ("studentdetails.export", "Export")],
+        "Back",
+    ),
+    "studentdetails.import": (
+        "Student Details > Import",
+        [("studentdetails.import.markbook", "From Markbook")],
+        "Back",
+    ),
+    "studentdetails.export": (
+        "Student Details > Export",
         [
-            ("import.test.msforms", "Import a Microsoft Forms test"),
-            ("import.test.custom", "Import a custom Excel test"),
+            ("studentdetails.export.allteachers", "All Teachers"),
+            ("studentdetails.export.currentteacher", "Current Teacher{teacher}"),
         ],
         "Back",
     ),
-    "import.student": (
-        "Import Student",
-        None,
-        [("import.student.markbook", "Import markbook/workbook as active teacher")],
-        "Back",
-    ),
-    "export": (
-        "Export",
-        None,
+    "studentdetails.export.allteachers": (
+        "Student Details > Export > All Teachers",
         [
-            ("export.report.quiz", "Generate combined Microsoft Forms Excel report"),
-            ("export.data", "Export student and test data to Excel"),
-            ("export.test-model", "Export test data model to Excel"),
-            ("export.report.forms-answers", "Generate question-by-question Forms answers report"),
+            ("studentdetails.export.allteachers.singlesheet", "Single Sheet for all Classes"),
+            ("studentdetails.export.allteachers.sheetperclass", "Sheet per Class"),
         ],
         "Back",
     ),
-    "export.data": (
-        "Export Menu",
-        None,
+    "studentdetails.export.currentteacher": (
+        "Student Details > Export > Current Teacher{teacher}",
         [
-            ("export.data.teacher-rows", "Export all rows for active teacher"),
-            ("export.data.teacher-classes", "Export one sheet per class for active teacher"),
-            ("export.data.all-rows", "Export all teacher data"),
-            ("export.data.all-classes", "Export all teacher data by class"),
+            ("studentdetails.export.currentteacher.singlesheet", "Single Sheet for all Classes"),
+            ("studentdetails.export.currentteacher.sheetperclass", "Sheet per Class"),
         ],
+        "Back",
+    ),
+    "studenttestdata": (
+        "Student Test Data",
+        [("studenttestdata.import", "Import"), ("studenttestdata.export", "Export")],
+        "Back",
+    ),
+    "studenttestdata.import": (
+        "Student Test Data > Import",
+        [
+            ("studenttestdata.import.msforms", "From MSForms"),
+            ("studenttestdata.import.custom", "From Custom"),
+        ],
+        "Back",
+    ),
+    "studenttestdata.export": (
+        "Student Test Data > Export",
+        [
+            ("studenttestdata.export.studentandtestdata", "Export student and test data to Excel"),
+            ("studenttestdata.export.formsanswers", "Generate question-by-question Forms answers report"),
+            ("studenttestdata.export.quizreport", "Generate combined Microsoft Forms Excel report"),
+        ],
+        "Back",
+    ),
+    "init": (
+        "Init",
+        [("init.teacher", "Set Active Teacher Name")],
         "Back",
     ),
     "config": (
-        "Config Menu",
-        None,
+        "Config",
         [
             ("config.db.init", "Initialise database"),
             ("config.db.clear", "Clear imported rows"),
-            ("config.db.check-images", "Check image count in exported workbook"),
+            ("config.db.checkimages", "Check image count in exported workbook"),
             ("config.mode.dev", "DEV mode [{dev}]"),
             ("config.mode.debug", "DEBUG mode [{debug}]"),
-            ("config.student.mark-delete", "Mark student DELETE"),
-            ("config.student.purge-deleted", "Permanently delete all status=DELETE students"),
-            ("config.student.reset-updates", "Change this teacher's status=UPDATE rows to CREATE"),
+            ("config.student.markdelete", "Mark student DELETE"),
+            ("config.student.purgedeleted", "Permanently delete all status=DELETE students"),
+            ("config.student.resetupdates", "Change this teacher's status=UPDATE rows to CREATE"),
         ],
         "Back",
     ),
 }
+
+# Until a teacher is chosen, only these entries can be selected or run.
+PRE_TEACHER_CODES = {"init", "init.teacher"}
 
 # Leaf code -> name of the module-level function that runs it. Names are looked
 # up when the entry runs, so the functions can be defined anywhere in this file.
 ACTIONS: dict[str, str] = {
-    "teacher.change": "select_teacher",
-    "export.data": "export_menu",
-    "import.test.msforms": "import_msforms_test",
-    "import.test.custom": "import_custom_test",
-    "import.student.markbook": "import_selected_workbooks",
-    "export.report.quiz": "generate_quiz_report",
-    "export.test-model": "export_test_data",
-    "export.report.forms-answers": "generate_combined_msforms_report",
-    "export.data.teacher-rows": "action_export_teacher_rows",
-    "export.data.teacher-classes": "action_export_teacher_classes",
-    "export.data.all-rows": "action_export_all_rows",
-    "export.data.all-classes": "action_export_all_classes",
+    "init.teacher": "select_teacher",
+    "studentdetails.import.markbook": "import_selected_workbooks",
+    "studentdetails.export.allteachers.singlesheet": "action_export_all_rows",
+    "studentdetails.export.allteachers.sheetperclass": "action_export_all_classes",
+    "studentdetails.export.currentteacher.singlesheet": "action_export_teacher_rows",
+    "studentdetails.export.currentteacher.sheetperclass": "action_export_teacher_classes",
+    "studenttestdata.import.msforms": "import_msforms_test",
+    "studenttestdata.import.custom": "import_custom_test",
+    "studenttestdata.export.studentandtestdata": "export_test_data",
+    "studenttestdata.export.formsanswers": "generate_combined_msforms_report",
+    "studenttestdata.export.quizreport": "generate_quiz_report",
     "config.db.init": "action_init_database",
     "config.db.clear": "clear_database",
-    "config.db.check-images": "action_check_images",
+    "config.db.checkimages": "action_check_images",
     "config.mode.dev": "action_toggle_dev",
     "config.mode.debug": "action_toggle_debug",
-    "config.student.mark-delete": "action_mark_student_delete",
-    "config.student.purge-deleted": "action_purge_deleted",
-    "config.student.reset-updates": "action_reset_updates",
+    "config.student.markdelete": "action_mark_student_delete",
+    "config.student.purgedeleted": "action_purge_deleted",
+    "config.student.resetupdates": "action_reset_updates",
 }
 
 
 def action_export_teacher_rows() -> None:
-    export_all_rows(ask_export_path(DEFAULT_EXPORT_FILE))
+    folder = STUDENT_EXPORT_DIRS["currentteacher.singlesheet"]
+    export_all_rows(ask_export_path(folder / DEFAULT_EXPORT_FILE.name))
 
 
 def action_export_teacher_classes() -> None:
-    export_by_class(ask_export_path(CLASS_EXPORT_FILE))
+    folder = STUDENT_EXPORT_DIRS["currentteacher.sheetperclass"]
+    export_by_class(ask_export_path(folder / CLASS_EXPORT_FILE.name))
 
 
 def action_export_all_rows() -> None:
-    output_path = ask_export_path(all_teachers_export_filename(DEFAULT_EXPORT_FILE), include_teacher=False)
+    folder = STUDENT_EXPORT_DIRS["allteachers.singlesheet"]
+    output_path = ask_export_path(all_teachers_export_filename(folder / DEFAULT_EXPORT_FILE.name), include_teacher=False)
     export_all_rows(output_path, all_teachers=True)
 
 
 def action_export_all_classes() -> None:
-    output_path = ask_export_path(all_teachers_export_filename(CLASS_EXPORT_FILE), include_teacher=False)
+    folder = STUDENT_EXPORT_DIRS["allteachers.sheetperclass"]
+    output_path = ask_export_path(all_teachers_export_filename(folder / CLASS_EXPORT_FILE.name), include_teacher=False)
     export_by_class(output_path, all_teachers=True)
 
 
@@ -1830,13 +1826,31 @@ def action_reset_updates() -> None:
         print("Status reset cancelled.")
 
 
+def render_label(label: str, listing: bool = False) -> str:
+    """Fill in {teacher}/{dev}/{debug}; with listing=True drop the dynamic parts."""
+    if listing:
+        return label.format(teacher="", dev="", debug="").replace(" []", "")
+    return label.format(
+        teacher=f" ({ACTIVE_TEACHER})" if ACTIVE_TEACHER else "",
+        dev="ON" if DEV else "OFF",
+        debug="ON" if DEBUG else "OFF",
+    )
+
+
+def visible_entries(menu_code: str) -> list[tuple[str, str]]:
+    entries = MENUS[menu_code][1]
+    if ACTIVE_TEACHER:
+        return entries
+    return [entry for entry in entries if entry[0] in PRE_TEACHER_CODES]
+
+
 def all_menu_codes() -> list[tuple[str, str]]:
-    """Every runnable code with its label, in menu order (for --list)."""
+    """Every code with its menu path, in menu order (for --list)."""
     result: list[tuple[str, str]] = []
 
     def walk(menu_code: str, path: str) -> None:
-        for code, label in MENUS[menu_code][2]:
-            full = f"{path} > {label.format(dev='', debug='').strip(' []')}" if path else label.format(dev="", debug="").strip(" []")
+        for code, label in MENUS[menu_code][1]:
+            full = (path + " > " if path else "") + render_label(label, listing=True)
             result.append((code, full))
             if code in MENUS:
                 walk(code, full)
@@ -1847,6 +1861,8 @@ def all_menu_codes() -> list[tuple[str, str]]:
 
 def run_entry(code: str) -> None:
     """Run one menu entry by code: a submenu or a leaf action."""
+    if not ACTIVE_TEACHER and code not in PRE_TEACHER_CODES:
+        raise RuntimeError("No active teacher selected. Run 'init.teacher' first (or pass --teacher).")
     if code in ACTIONS:
         globals()[ACTIONS[code]]()
     elif code in MENUS:
@@ -1856,20 +1872,18 @@ def run_entry(code: str) -> None:
 
 
 def run_menu(menu_code: str) -> None:
-    title, subtitle, entries, quit_label = MENUS[menu_code]
-    codes = [code for code, _ in entries]
+    title, _, quit_label = MENUS[menu_code]
     while True:
-        teacher = ACTIVE_TEACHER or "Not selected"
-        if menu_code == "config":
-            print(f"\n=== {title} ===")
-            print_active_teacher()
+        entries = visible_entries(menu_code)
+        codes = [code for code, _ in entries]
+        if menu_code == "main":
+            print(f"\n=== {title} — Teacher: {ACTIVE_TEACHER or 'Not selected'} ===")
         else:
-            print(f"\n=== {title} — Teacher: {teacher} ===")
-        if subtitle:
-            print(subtitle)
+            print(f"\n=== {render_label(title)} ===")
+        if menu_code == "config":
+            print_active_teacher()
         for number, (code, label) in enumerate(entries, start=1):
-            label = label.format(dev="ON" if DEV else "OFF", debug="ON" if DEBUG else "OFF")
-            print(f"{number}. {label} [{code}]")
+            print(f"{number}. {render_label(label)} [{code}]")
         print(f"q. {quit_label}")
 
         choice = input("Select an option (number or code): ").strip().lower()
@@ -1894,14 +1908,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Markbook workflow. With no code, opens the interactive menu.",
     )
-    parser.add_argument("code", nargs="?", help="menu code to run, e.g. import.test.msforms (see --list)")
+    parser.add_argument("code", nargs="?", help="menu code to run, e.g. studenttestdata.import.msforms (see --list)")
     parser.add_argument("--list", action="store_true", help="list every menu code and exit")
-    parser.add_argument("--teacher", help="active teacher (skips the teacher prompt)")
+    parser.add_argument("--teacher", help="active teacher (equivalent to init.teacher)")
     args = parser.parse_args(argv)
 
     if args.list:
         for code, path in all_menu_codes():
-            print(f"{code:<34}{path}")
+            print(f"{code:<56}{path}")
         return 0
 
     code = args.code.strip().lower() if args.code else None
@@ -1921,8 +1935,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             ensure_database().close()
             ensure_import_folders()
-            if not ACTIVE_TEACHER:
-                select_teacher()
             run_entry(code)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")

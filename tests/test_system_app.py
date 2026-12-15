@@ -30,10 +30,14 @@ def isolated_app(tmp_path, monkeypatch):
     class_export_path = tmp_path / "classes.xlsx"
 
     monkeypatch.setattr(app, "DB_PATH", db_path)
-    monkeypatch.setattr(app, "IMPORT_DIR", import_dir)
     monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", markbook_dir)
     monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", msforms_dir)
     monkeypatch.setattr(app, "PROCESSED_DIR", processed_dir)
+    monkeypatch.setattr(app, "TEST_EXPORT_DIR", tmp_path / "test_export")
+    monkeypatch.setattr(app, "CUSTOM_IMPORT_DIR", import_dir / "custom")
+    monkeypatch.setattr(
+        app, "STUDENT_EXPORT_DIRS", {key: tmp_path / "student_export" / key for key in app.STUDENT_EXPORT_DIRS}
+    )
     monkeypatch.setattr(app, "DEFAULT_EXPORT_FILE", export_path)
     monkeypatch.setattr(app, "CLASS_EXPORT_FILE", class_export_path)
 
@@ -325,7 +329,7 @@ def test_config_toggle_and_save(isolated_app, monkeypatch, tmp_path):
     assert saved["DEV"] is True
 
 
-def test_main_menu_contains_all_merged_workflows(isolated_app, monkeypatch, capsys):
+def test_main_menu_shows_tree_with_codes(isolated_app, monkeypatch, capsys):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
     monkeypatch.setattr("builtins.input", lambda prompt: "q")
 
@@ -333,79 +337,107 @@ def test_main_menu_contains_all_merged_workflows(isolated_app, monkeypatch, caps
 
     output = capsys.readouterr().out
     assert "Markbook SQLite Menu — Teacher: MZP" in output
-    assert "1. Import Test" in output
-    assert "2. Import Student" in output
-    assert "3. Export" in output
-    assert "4. Configuration" in output
-    assert "5. Change active teacher" in output
+    assert "1. Student Details [studentdetails]" in output
+    assert "2. Student Test Data [studenttestdata]" in output
+    assert "3. Init [init]" in output
+    assert "4. Config [config]" in output
     assert "q. Exit" in output
 
 
-def test_import_test_submenu_runs_both_imports(isolated_app, monkeypatch, capsys):
-    calls = []
-    monkeypatch.setattr(app, "import_msforms_test", lambda: calls.append("forms"))
-    monkeypatch.setattr(app, "import_custom_test", lambda: calls.append("custom"))
-    answers = iter(["1", "2", "q"])
-    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
-
-    app.import_test_menu()
-
-    assert calls == ["forms", "custom"]
-    assert "q. Back" in capsys.readouterr().out
+def test_menu_codes_are_unique_and_every_leaf_has_an_action():
+    codes = [code for _, entries, _ in app.MENUS.values() for code, _ in entries]
+    assert len(codes) == len(set(codes))
+    for code in codes:
+        assert code in app.MENUS or code in app.ACTIONS
+    for code, name in app.ACTIONS.items():
+        assert hasattr(app, name), (code, name)
 
 
-def test_import_student_submenu_runs_markbook_import(isolated_app, monkeypatch, capsys):
-    calls = []
-    monkeypatch.setattr(app, "import_selected_workbooks", lambda: calls.append("markbook"))
-    answers = iter(["1", "q"])
-    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
-
-    app.import_student_menu()
-
-    assert calls == ["markbook"]
-    assert "q. Back" in capsys.readouterr().out
-
-
-def test_export_submenu_runs_every_export(isolated_app, monkeypatch, capsys):
-    calls = []
-    names = ["generate_quiz_report", "export_menu", "export_test_data", "generate_combined_msforms_report"]
-    for name in names:
-        monkeypatch.setattr(app, name, lambda name=name: calls.append(name))
-    answers = iter(["1", "2", "3", "4", "q"])
-    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
-
-    app.export_section_menu()
-
-    assert calls == names
-    assert "q. Back" in capsys.readouterr().out
-
-
-def test_test_data_processing_submenu_contains_legacy_options(isolated_app, monkeypatch, capsys):
-    monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
-    monkeypatch.setattr("builtins.input", lambda prompt: "q")
-
-    app.test_data_processing_menu()
-
-    output = capsys.readouterr().out
-    assert "Test Data Import and Processing — Teacher: MZP" in output
-    assert "1. Import markbook/workbook as active teacher" in output
-    assert "2. Change active teacher" in output
-    assert "3. Configuration" in output
-    assert "4. Export student and test data to Excel" in output
-    assert "q. Back" in output
-
-
-def test_menu_exit_and_error_handling(isolated_app, monkeypatch, capsys):
+def test_only_init_is_selectable_before_a_teacher_is_chosen(isolated_app, monkeypatch, capsys):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
-    answers = iter(["1", "q"])
+    answers = iter(["studentdetails", "q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
     app.menu()
 
     output = capsys.readouterr().out
-    assert "=== Select Teacher ===" in output
-    assert "Markbook SQLite Menu — Teacher: DFB" in output
-    assert "Goodbye." in output
+    assert "1. Init [init]" in output
+    assert "Student Details" not in output
+    assert "Invalid menu option." in output
+
+
+def test_init_menu_sets_teacher_then_unlocks_main_menu(isolated_app, monkeypatch, capsys):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
+    answers = iter(["1", "init.teacher", "1", "q", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    app.menu()
+
+    assert app.ACTIVE_TEACHER == app.VALID_TEACHER_NAMES[0]
+    assert "Goodbye." in capsys.readouterr().out
+
+
+def test_run_entry_refuses_without_teacher(isolated_app, monkeypatch):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
+    with pytest.raises(RuntimeError, match="No active teacher"):
+        app.run_entry("studenttestdata.import.msforms")
+
+
+def test_run_entry_by_code_and_current_teacher_label(isolated_app, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
+    monkeypatch.setattr(app, "import_msforms_test", lambda: calls.append("forms"))
+    app.run_entry("studenttestdata.import.msforms")
+    assert calls == ["forms"]
+
+    monkeypatch.setattr("builtins.input", lambda prompt: "q")
+    app.run_entry("studentdetails.export")
+    assert "Current Teacher (MZP) [studentdetails.export.currentteacher]" in capsys.readouterr().out
+
+
+def test_submenus_route_by_number_and_code(isolated_app, monkeypatch):
+    calls = []
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
+    monkeypatch.setattr(app, "import_selected_workbooks", lambda: calls.append("markbook"))
+    monkeypatch.setattr(app, "import_custom_test", lambda: calls.append("custom"))
+    # main -> studentdetails -> import -> markbook ; then studenttestdata -> import -> custom
+    answers = iter(["1", "1", "1", "q", "q", "2", "1", "studenttestdata.import.custom", "q", "q", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    app.menu()
+
+    assert calls == ["markbook", "custom"]
+
+
+def test_export_entries_write_to_menu_named_folders(isolated_app, monkeypatch):
+    calls = []
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
+    monkeypatch.setattr(app, "export_all_rows", lambda output_path, **kw: calls.append((output_path, kw)))
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+
+    app.run_entry("studentdetails.export.currentteacher.singlesheet")
+    app.run_entry("studentdetails.export.allteachers.singlesheet")
+
+    folders = app.STUDENT_EXPORT_DIRS
+    assert calls[0][0].parent == folders["currentteacher.singlesheet"]
+    assert calls[1][0].parent == folders["allteachers.singlesheet"]
+    assert calls[1][1] == {"all_teachers": True}
+
+
+def test_default_folders_are_named_after_menu_entries():
+    assert app.MARKBOOK_IMPORT_DIR.parts[-3:] == ("StudentDetails", "Import", "FromMarkbook")
+    assert app.MSFORMS_IMPORT_DIR.parts[-3:] == ("StudentTestData", "Import", "FromMSForms")
+    assert app.CUSTOM_IMPORT_DIR.parts[-3:] == ("StudentTestData", "Import", "FromCustom")
+    assert app.TEST_EXPORT_DIR.parts[-3:] == ("StudentTestData", "Export", "StudentAndTestData")
+
+
+
+
+
+
+
+
+
 
 
 def test_invalid_database_structure_and_missing_file(isolated_app, tmp_path, monkeypatch):
@@ -452,6 +484,7 @@ def test_purge_menu_requires_confirmation(isolated_app, monkeypatch, capsys):
     connection.commit()
     connection.close()
 
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
     answers = iter(["7", "n", "q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
@@ -533,11 +566,11 @@ def test_export_menu_prompts_for_target_and_routes(isolated_app, monkeypatch, tm
     target = tmp_path / "custom_DFB.xlsx"
     calls = []
 
-    answers = iter(["1", str(target), "q"])
+    answers = iter([str(target)])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     monkeypatch.setattr(app, "export_all_rows", lambda output_path: calls.append(output_path))
 
-    app.export_menu()
+    app.run_entry("studentdetails.export.currentteacher.singlesheet")
 
     assert calls == [target]
 

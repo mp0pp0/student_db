@@ -6,14 +6,11 @@
   "default_export_file": "ExportedMarkbook.xlsx",
   "class_export_file": "ClassExports.xlsx",
   "archive_dir": "Archive",
-  "import_dir": "import",
   "teacher_names": [
     "DFB",
     "MZP"
   ],
   "markbook_database": "markbook.db",
   "master_spreadsheet": "ExportedMarkbook_MZP.xlsx",
-  "forms_folder": "import/msforms",
-  "custom_folder": "import/custom",
-  "processed_folder": "import/msforms/processed"
+  "processed_folder": "Processed"
 }
