@@ -823,7 +823,20 @@ def menu() -> None:
     run_menu("main")
 
 
-ACTIVE_TEACHER: str | None = None
+def configured_active_teacher() -> str | None:
+    """The optional 'active_teacher' config value, checked against 'teacher_names'."""
+    value = CONFIG.get("active_teacher")
+    if value is None or str(value).strip() == "":
+        return None
+    matches = [name for name in VALID_TEACHER_NAMES if name.casefold() == str(value).strip().casefold()]
+    if not matches:
+        raise ValueError(
+            f"Configuration value 'active_teacher' ({value!r}) must be one of: {', '.join(VALID_TEACHER_NAMES)}"
+        )
+    return matches[0]
+
+
+ACTIVE_TEACHER: str | None = configured_active_teacher()
 
 
 def select_teacher() -> str:
@@ -1689,7 +1702,7 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
         "Back",
     ),
     "init": (
-        "Init",
+        "Init (optional)",
         [("init.teacher", "Set Active Teacher Name")],
         "Back",
     ),

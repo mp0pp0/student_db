@@ -30,6 +30,7 @@ def isolated_app(tmp_path, monkeypatch):
     class_export_path = tmp_path / "classes.xlsx"
 
     monkeypatch.setattr(app, "DB_PATH", db_path)
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", None)  # isolate from config's active_teacher
     monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", markbook_dir)
     monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", msforms_dir)
     monkeypatch.setattr(app, "PROCESSED_DIR", processed_dir)
@@ -771,3 +772,15 @@ def test_importtest_workbook_full_lifecycle(isolated_app, tmp_path):
 
     finally:
         fixture_path.write_bytes(original_bytes)
+
+
+def test_active_teacher_is_read_from_config(monkeypatch):
+    monkeypatch.setitem(app.CONFIG, "active_teacher", "mzp")
+    assert app.configured_active_teacher() == "MZP"
+
+    monkeypatch.setitem(app.CONFIG, "active_teacher", "")
+    assert app.configured_active_teacher() is None
+
+    monkeypatch.setitem(app.CONFIG, "active_teacher", "NOBODY")
+    with pytest.raises(ValueError, match="active_teacher"):
+        app.configured_active_teacher()

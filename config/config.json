@@ -10,6 +10,7 @@
     "DFB",
     "MZP"
   ],
+  "active_teacher": "MZP",
   "markbook_database": "db/markbook.db",
   "processed_folder": "Processed"
 }
