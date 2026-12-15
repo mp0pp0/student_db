@@ -245,14 +245,24 @@ def test_export_empty_database(isolated_app, capsys):
     assert "No rows in database to export." in output
 
 
-def test_import_subfolders_are_created(isolated_app):
-    app.ensure_import_folders()
+def test_no_folders_are_created_until_used(isolated_app, monkeypatch):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    monkeypatch.setattr("builtins.input", lambda prompt: "q")
+    before = {p for p in isolated_app["tmp"].rglob("*") if p.is_dir()}
+
+    app.menu()
+
+    assert {p for p in isolated_app["tmp"].rglob("*") if p.is_dir()} == before
+    assert not isolated_app["markbook"].exists()
+    assert not isolated_app["processed"].exists()
+
+    app.get_pending_import_files()
     assert isolated_app["markbook"].is_dir()
-    assert isolated_app["msforms"].is_dir()
+    assert not isolated_app["processed"].exists()
 
 
 def test_pending_folder_processing_cancel_and_dev_move(isolated_app, monkeypatch, capsys):
-    app.ensure_import_folders()
+    isolated_app["markbook"].mkdir(parents=True)
     workbook_path = isolated_app["markbook"] / "pending.xlsx"
     create_workbook(workbook_path, [{"SchoolID": "123", "Name": "Alice"}])
 
@@ -271,7 +281,6 @@ def test_pending_folder_processing_cancel_and_dev_move(isolated_app, monkeypatch
 
 
 def test_pending_folder_empty(isolated_app, monkeypatch, capsys):
-    app.ensure_import_folders()
     app.import_selected_workbooks()
     assert "No Excel files waiting" in capsys.readouterr().out
 

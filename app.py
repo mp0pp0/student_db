@@ -747,19 +747,8 @@ def export_test_data(output_path: Path | None = None) -> Path:
     return output_path
 
 
-def ensure_import_folders() -> None:
-    for folder in (
-        MARKBOOK_IMPORT_DIR,
-        MSFORMS_IMPORT_DIR,
-        CUSTOM_IMPORT_DIR,
-        TEST_EXPORT_DIR,
-        *STUDENT_EXPORT_DIRS.values(),
-    ):
-        folder.mkdir(parents=True, exist_ok=True)
-
-
 def get_pending_import_files() -> list[Path]:
-    ensure_import_folders()
+    MARKBOOK_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
     return sorted(path for path in MARKBOOK_IMPORT_DIR.iterdir() if path.is_file() and path.suffix.lower() in {".xlsx", ".xlsm"})
 
 
@@ -845,7 +834,6 @@ def config_menu() -> None:
 
 def menu() -> None:
     ensure_database()
-    ensure_import_folders()
     run_menu("main")
 
 
@@ -1930,7 +1918,6 @@ def main(argv: list[str] | None = None) -> int:
             menu()
         else:
             ensure_database().close()
-            ensure_import_folders()
             run_entry(code)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
