@@ -753,7 +753,6 @@ def ensure_import_folders() -> None:
         MSFORMS_IMPORT_DIR,
         CUSTOM_IMPORT_DIR,
         TEST_EXPORT_DIR,
-        PROCESSED_DIR,
         *STUDENT_EXPORT_DIRS.values(),
     ):
         folder.mkdir(parents=True, exist_ok=True)
@@ -803,6 +802,7 @@ def import_selected_workbooks() -> None:
         if DEV:
             print(f"WARNING: DEV mode is enabled. Import file was not moved: {file_path}")
         else:
+            PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
             target_path = PROCESSED_DIR / file_path.name
             shutil.move(str(file_path), str(target_path))
             print(f"Moved to processed: {target_path}")
