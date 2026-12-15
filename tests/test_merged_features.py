@@ -34,6 +34,35 @@ def quiz(tmp_path):
     return quiz_report.read_quiz(path, "Quiz", "9B3_Co1_b", app.confirm_mapping)
 
 
+def mark_column(rows):
+    return rows[0].index("mark_awarded")
+
+
+def test_test_export_includes_student_name_and_form(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "markbook.db")
+    custom = make(tmp_path / "custom.xlsx", [
+        ["Name", "school_id", "classname", "Test title", "Question 1 label", "Question 1 mark", "Question 1 max mark"],
+        ["Ada Lovelace", "00421", "9B3CO1_B", "Networks", "IP address", 2, 3],
+    ])
+    master = [{"Forename": "Ada", "Surname": "Lovelace", "school_id": "00421", "classname": "9B3CO1_B"}]
+    app.import_custom_test(custom, master)
+    connection = sqlite3.connect(app.DB_PATH)
+    connection.execute(
+        "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, status, source_workbook, "
+        "source_sheet, source_row, row_data_json, imported_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        ("00421", "9B3CO1_B", "MZP", "2026-12-01", "CREATE", "w.xlsx", "s", 2,
+         json.dumps({"Forename": "Ada", "Surname": "Lovelace", "Form": "9S2", "Form Tutor Initials": "XYZ"}),
+         "2026-12-01T00:00:00Z"),
+    )
+    connection.commit()
+    connection.close()
+
+    rows = list(load_workbook(app.export_test_data(tmp_path / "out.xlsx")).active.values)
+
+    assert rows[1][:5] == ("00421", "Ada", "Lovelace", "9S2", "XYZ")
+
+
 def test_custom_import_and_test_export(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "DB_PATH", tmp_path / "markbook.db")
     custom = make(tmp_path / "custom.xlsx", [
@@ -52,7 +81,8 @@ def test_custom_import_and_test_export(tmp_path, monkeypatch):
     assert connection.execute("SELECT COUNT(*) FROM TestQuestionMark").fetchone()[0] == 1
     connection.close()
     rows = list(load_workbook(app.export_test_data(tmp_path / "out.xlsx")).active.values)
-    assert rows[1][0] == "00421" and rows[1][7] == 2
+    assert rows[0][:5] == ("student_id", "forename", "surname", "form", "form_tutor")
+    assert rows[1][0] == "00421" and rows[1][mark_column(rows)] == 2
 
 
 def test_report_statuses_and_review(tmp_path):

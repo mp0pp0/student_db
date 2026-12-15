@@ -1664,8 +1664,6 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
         "Student Test Data > Export",
         [
             ("studenttestdata.export.studentandtestdata", "Export student and test data to Excel"),
-            ("studenttestdata.export.formsanswers", "Generate question-by-question Forms answers report"),
-            ("studenttestdata.export.quizreport", "Generate combined Microsoft Forms Excel report"),
         ],
         "Back",
     ),
@@ -1705,8 +1703,6 @@ ACTIONS: dict[str, str] = {
     "studenttestdata.import.msforms": "import_msforms_test",
     "studenttestdata.import.custom": "import_custom_test",
     "studenttestdata.export.studentandtestdata": "export_test_data",
-    "studenttestdata.export.formsanswers": "generate_combined_msforms_report",
-    "studenttestdata.export.quizreport": "generate_quiz_report",
     "config.db.init": "action_init_database",
     "config.db.clear": "clear_database",
     "config.db.checkimages": "action_check_images",
