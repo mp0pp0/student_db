@@ -1,0 +1,460 @@
+"""Flask front end for the Markbook menu.
+
+The menu tree in app.MENUS is shown as an expandable mind map. Leaf entries run
+the same functions as the command-line menu: their print() output streams to the
+browser and their input() prompts are answered from a text box. Import entries
+accept dropped/uploaded Excel files; export entries list their output files for
+download.
+
+    python webapp.py [--host 127.0.0.1] [--port 5000]
+
+Single-user tool: one job runs at a time and there is no login, so it only
+listens on localhost unless you choose otherwise.
+"""
+
+from __future__ import annotations
+
+import argparse
+import builtins
+import secrets
+import sqlite3
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+from datetime import date, datetime, time
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory
+from openpyxl import load_workbook
+from werkzeug.security import safe_join
+
+import app as markbook
+
+MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
+PREVIEW_MAX_ROWS = 500
+PREVIEW_MAX_COLS = 50
+ROOT_CODE = "root"
+BROWSER_HIDDEN = {"web.start"}  # the server is already running when you are in the browser
+
+
+# ---------------------------------------------------------------------------
+# Folders attached to menu entries
+# ---------------------------------------------------------------------------
+
+def entry_folder(code: str) -> dict[str, Any] | None:
+    """Folder a leaf entry reads from (upload) or writes to (download), if any."""
+    uploads = {
+        "studentdetails.import.markbook": (markbook.MARKBOOK_IMPORT_DIR, {".xlsx", ".xlsm"}),
+        "studenttestdata.import.msforms": (markbook.MSFORMS_IMPORT_DIR, {".xlsx"}),
+        "studenttestdata.import.custom": (markbook.CUSTOM_IMPORT_DIR, {".xlsx"}),
+    }
+    if code in uploads:
+        path, extensions = uploads[code]
+        return {"mode": "upload", "path": Path(path), "extensions": extensions}
+    prefix = "studentdetails.export."
+    if code.startswith(prefix) and code[len(prefix):] in markbook.STUDENT_EXPORT_DIRS:
+        return {"mode": "download", "path": Path(markbook.STUDENT_EXPORT_DIRS[code[len(prefix):]])}
+    if code == "studenttestdata.export.studentandtestdata":
+        return {"mode": "download", "path": Path(markbook.TEST_EXPORT_DIR)}
+    return None
+
+
+def hostname(host: str) -> str:
+    """Host header without its port, e.g. 'localhost:5000' -> 'localhost', '[::1]:5000' -> '[::1]'."""
+    host = (host or "").strip().lower()
+    return host.split("]")[0] + "]" if host.startswith("[") else host.split(":")[0]
+
+
+def display_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(markbook.APP_DIR))
+    except ValueError:
+        return str(path)
+
+
+def clean_upload_name(raw: str | None, extensions: set[str]) -> str:
+    """A safe file name: no directories, no hidden files, allowed extension only."""
+    name = (raw or "").replace("\\", "/").split("/")[-1].strip()
+    if not name or name.startswith(".") or "\x00" in name:
+        raise ValueError("Invalid file name.")
+    if Path(name).suffix.lower() not in extensions:
+        raise ValueError(f"Only {', '.join(sorted(extensions))} files can be uploaded here: {name}")
+    return name
+
+
+def unique_path(folder: Path, name: str) -> Path:
+    """Never overwrite: add _1, _2 ... before the extension when the name is taken."""
+    candidate = folder / name
+    stem, suffix, counter = Path(name).stem, Path(name).suffix, 1
+    while candidate.exists():
+        candidate = folder / f"{stem}_{counter}{suffix}"
+        counter += 1
+    return candidate
+
+
+def preview_cell(value: Any) -> Any:
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat(sep=" ") if isinstance(value, datetime) else value.isoformat()
+    return "" if value is None else (value if isinstance(value, (int, float, bool)) else str(value))
+
+
+def preview_workbook(path: Path) -> list[dict[str, Any]]:
+    """Every sheet's first PREVIEW_MAX_ROWS x PREVIEW_MAX_COLS cells, for display in the browser."""
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        sheets = []
+        for sheet in workbook.worksheets:
+            rows, truncated = [], False
+            for row in sheet.iter_rows(max_col=PREVIEW_MAX_COLS, values_only=True):
+                if len(rows) >= PREVIEW_MAX_ROWS:
+                    truncated = True
+                    break
+                rows.append([preview_cell(value) for value in row])
+            # read-only sheets pad every row to max_col; trim to the columns actually used
+            width = max((max((i + 1 for i, v in enumerate(r) if v != ""), default=0) for r in rows), default=0)
+            sheets.append({"name": sheet.title, "rows": [r[:width] for r in rows], "truncated": truncated})
+        return sheets
+    finally:
+        workbook.close()
+
+
+def list_folder(folder: Path, extensions: set[str] | None = None) -> list[dict[str, Any]]:
+    if not folder.is_dir():  # folders are created lazily, only when first needed
+        return []
+    items = []
+    for path in folder.iterdir():
+        if path.is_file() and (extensions is None or path.suffix.lower() in extensions):
+            stat = path.stat()
+            items.append({"name": path.name, "size": stat.st_size, "modified": stat.st_mtime})
+    return sorted(items, key=lambda item: item["modified"], reverse=True)
+
+
+# ---------------------------------------------------------------------------
+# Running menu entries in the browser
+#
+# Menu actions call print() and input(). While a job runs, those calls made by the
+# job's thread are routed to the Job (output buffer / pending prompt). Calls from
+# any other thread behave normally.
+# ---------------------------------------------------------------------------
+
+class Job:
+    def __init__(self, code: str) -> None:
+        self.id = secrets.token_hex(6)
+        self.code = code
+        self.output = ""
+        self.prompt: str | None = None
+        self.running = True
+        self.cancelled = False
+        self.thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._answer: str | None = None
+        self._answered = threading.Event()
+
+    def write(self, text: str) -> None:
+        with self._lock:
+            self.output += text
+
+    def ask(self, prompt: str) -> str:
+        self._answered.clear()
+        self._answer = None
+        self.prompt = str(prompt)
+        self._answered.wait()
+        if self.cancelled:
+            self.prompt = None
+            raise EOFError("Cancelled from the browser")
+        answer = self._answer or ""
+        self.prompt = None
+        self.write(f"{prompt}{answer}\n")
+        return answer
+
+    def answer(self, text: str) -> bool:
+        if self.prompt is None:
+            return False
+        self._answer = text
+        self._answered.set()
+        return True
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        self._answered.set()
+
+
+class Router:
+    """Sends the job thread's print()/input() to its Job; everything else is untouched."""
+
+    def __init__(self) -> None:
+        self.job: Job | None = None
+        self._installed = False
+        self._stdout = None
+        self._input = None
+
+    def _is_job_thread(self) -> bool:
+        return self.job is not None and self.job.thread is threading.current_thread()
+
+    def install(self) -> None:
+        if self._installed:
+            return
+        router = self
+
+        class Out:
+            def __init__(self, wrapped):
+                self.wrapped = wrapped
+
+            def write(self, text):
+                if router._is_job_thread():
+                    router.job.write(text)
+                    return len(text)
+                return self.wrapped.write(text)
+
+            def flush(self):
+                if not router._is_job_thread():
+                    self.wrapped.flush()
+
+            def __getattr__(self, name):
+                return getattr(self.wrapped, name)
+
+        self._stdout, self._input = sys.stdout, builtins.input
+        sys.stdout = Out(sys.stdout)
+
+        def routed_input(prompt: object = "") -> str:
+            if router._is_job_thread():
+                return router.job.ask(str(prompt))
+            return router._input(prompt)
+
+        builtins.input = routed_input
+        self._installed = True
+
+    def uninstall(self) -> None:
+        if self._installed:
+            sys.stdout, builtins.input = self._stdout, self._input
+            self._installed = False
+
+
+def run_job(router: Router, job: Job) -> None:
+    router.job = job
+    try:
+        markbook.run_entry(job.code)
+        job.write("\nDone.\n")
+    except EOFError:
+        job.write("\nCancelled.\n")
+    except (ValueError, RuntimeError, sqlite3.Error, OSError, SystemExit) as exc:
+        job.write(f"\nError: {exc}\n")
+    except Exception as exc:  # keep the server alive whatever the action does
+        job.write(f"\nUnexpected error: {type(exc).__name__}: {exc}\n")
+    finally:
+        job.running = False
+        job.prompt = None
+
+
+# ---------------------------------------------------------------------------
+# The Flask app
+# ---------------------------------------------------------------------------
+
+def menu_tree() -> dict[str, Any]:
+    teacher_set = bool(markbook.ACTIVE_TEACHER)
+
+    def node(code: str, label: str) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "code": code,
+            "label": markbook.render_label(label),
+            "locked": not teacher_set and code not in markbook.PRE_TEACHER_CODES,
+        }
+        if code in markbook.MENUS:
+            result["children"] = [node(c, l) for c, l in markbook.MENUS[code][1] if c not in BROWSER_HIDDEN]
+        else:
+            folder = entry_folder(code)
+            if folder:
+                result["folder"] = {"mode": folder["mode"], "path": display_path(folder["path"])}
+        return result
+
+    return {
+        "code": ROOT_CODE,
+        "label": "Markbook",
+        "locked": False,
+        "children": [node(c, l) for c, l in markbook.MENUS["main"][1] if c not in BROWSER_HIDDEN],
+    }
+
+
+def create_app() -> Flask:
+    web = Flask(__name__)
+    web.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+    token = secrets.token_urlsafe(24)
+    router = Router()
+    web.extensions["router"] = router
+    web.extensions["csrf_token"] = token
+    start_lock = threading.Lock()
+
+    @web.before_request
+    def guard():
+        if hostname(request.host) not in LOCAL_HOSTS and not web.config.get("ALLOW_REMOTE_HOSTS"):
+            abort(403, "Host not allowed")
+        if request.method == "POST" and request.headers.get("X-CSRF-Token") != token:
+            abort(403, "Missing or invalid CSRF token")
+
+    @web.errorhandler(403)
+    @web.errorhandler(404)
+    @web.errorhandler(409)
+    @web.errorhandler(413)
+    def json_error(error):
+        message = {413: "File too large (limit 32 MB)."}.get(error.code, error.description)
+        return jsonify(error=message), error.code
+
+    @web.get("/")
+    def index():
+        return render_template("index.html", csrf_token=token)
+
+    @web.get("/api/menu")
+    def api_menu():
+        return jsonify(menu_tree())
+
+    @web.get("/api/state")
+    def api_state():
+        return jsonify(
+            teacher=markbook.ACTIVE_TEACHER,
+            teachers=markbook.VALID_TEACHER_NAMES,
+            dev=markbook.DEV,
+            debug=markbook.DEBUG,
+        )
+
+    @web.post("/api/teacher")
+    def api_teacher():
+        if router.job and router.job.running:
+            abort(409, "A job is running.")
+        wanted = str((request.get_json(silent=True) or {}).get("teacher", "")).strip()
+        matches = [n for n in markbook.VALID_TEACHER_NAMES if n.casefold() == wanted.casefold()]
+        if not matches:
+            abort(404, f"Unknown teacher: {wanted!r}")
+        markbook.ACTIVE_TEACHER = matches[0]
+        return jsonify(teacher=matches[0])
+
+    # --- running entries ---------------------------------------------------
+
+    @web.post("/api/run")
+    def api_run():
+        code = str((request.get_json(silent=True) or {}).get("code", ""))
+        if code not in markbook.ACTIONS or code in BROWSER_HIDDEN:
+            abort(404, f"Not a runnable entry: {code!r}")
+        if not markbook.ACTIVE_TEACHER and code not in markbook.PRE_TEACHER_CODES:
+            abort(409, "No active teacher selected.")
+        with start_lock:
+            if router.job and router.job.running:
+                abort(409, "Another job is still running.")
+            router.install()
+            job = Job(code)
+            job.thread = threading.Thread(target=run_job, args=(router, job), daemon=True)
+            router.job = job
+            job.thread.start()
+        return jsonify(id=job.id)
+
+    @web.get("/api/job")
+    def api_job():
+        job = router.job
+        if job is None:
+            return jsonify(id=None, running=False, prompt=None, output="", offset=0)
+        since = max(0, request.args.get("since", default=0, type=int))
+        output = job.output
+        return jsonify(
+            id=job.id, code=job.code, running=job.running, prompt=job.prompt,
+            output=output[since:], offset=len(output),
+        )
+
+    @web.post("/api/job/answer")
+    def api_answer():
+        job = router.job
+        if not job or not job.running or not job.answer(str((request.get_json(silent=True) or {}).get("text", ""))):
+            abort(409, "No prompt is waiting for an answer.")
+        return jsonify(ok=True)
+
+    @web.post("/api/job/cancel")
+    def api_cancel():
+        if router.job and router.job.running:
+            router.job.cancel()
+        return jsonify(ok=True)
+
+    # --- files -------------------------------------------------------------
+
+    def folder_or_404(code: str) -> dict[str, Any]:
+        folder = entry_folder(code)
+        if not folder:
+            abort(404, "This entry has no folder.")
+        return folder
+
+    @web.get("/api/files/<code>")
+    def api_files(code: str):
+        folder = folder_or_404(code)
+        return jsonify(
+            mode=folder["mode"], path=display_path(folder["path"]),
+            files=list_folder(folder["path"], folder.get("extensions")),
+        )
+
+    @web.post("/api/files/<code>")
+    def api_upload(code: str):
+        folder = folder_or_404(code)
+        if folder["mode"] != "upload":
+            abort(404, "Files cannot be uploaded to this entry.")
+        if router.job and router.job.running:
+            abort(409, "A job is running; wait for it to finish before uploading.")
+        uploads = request.files.getlist("files")
+        if not uploads:
+            abort(404, "No files received.")
+        saved, rejected = [], []
+        for upload in uploads:
+            try:
+                name = clean_upload_name(upload.filename, folder["extensions"])
+                if upload.stream.read(4) != b"PK\x03\x04":  # .xlsx/.xlsm are zip files
+                    raise ValueError(f"Not a valid Excel workbook: {name}")
+                upload.stream.seek(0)
+                folder["path"].mkdir(parents=True, exist_ok=True)
+                target = unique_path(folder["path"], name)
+                upload.save(target)
+                saved.append(target.name)
+            except ValueError as exc:
+                rejected.append(str(exc))
+        return jsonify(saved=saved, rejected=rejected), (200 if saved else 400)
+
+    @web.get("/api/files/<code>/<path:name>")
+    def api_download(code: str, name: str):
+        folder = folder_or_404(code)
+        return send_from_directory(folder["path"], name, as_attachment=True)
+
+    @web.get("/api/preview/<code>/<path:name>")
+    def api_preview(code: str, name: str):
+        """Show a workbook in the browser (browsers cannot render .xlsx themselves)."""
+        folder = folder_or_404(code)
+        path = safe_join(str(folder["path"]), name)
+        if path is None or Path(path).suffix.lower() not in {".xlsx", ".xlsm"} or not Path(path).is_file():
+            abort(404, "No such workbook.")
+        try:
+            sheets = preview_workbook(Path(path))
+        except Exception as exc:  # corrupt or unsupported workbook
+            return jsonify(error=f"Cannot read this workbook: {type(exc).__name__}"), 400
+        return jsonify(name=Path(path).name, sheets=sheets,
+                       max_rows=PREVIEW_MAX_ROWS, max_cols=PREVIEW_MAX_COLS)
+
+    return web
+
+
+def serve(host: str = "127.0.0.1", port: int = 5000) -> None:
+    """Run the web interface (blocks until Ctrl+C)."""
+    markbook.ensure_database().close()
+    web = create_app()
+    if host not in LOCAL_HOSTS:
+        web.config["ALLOW_REMOTE_HOSTS"] = True
+        print("WARNING: listening beyond localhost. There is no login; anyone who can reach this port can use it.")
+    print(f"Markbook web interface: http://{host}:{port}/  (Ctrl+C to stop)")
+    web.run(host=host, port=port, threaded=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Markbook web interface")
+    parser.add_argument("--host", default="127.0.0.1", help="interface to listen on (default: localhost only)")
+    parser.add_argument("--port", type=int, default=5000)
+    args = parser.parse_args(argv)
+
+    serve(args.host, args.port)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -784,3 +784,15 @@ def test_active_teacher_is_read_from_config(monkeypatch):
     monkeypatch.setitem(app.CONFIG, "active_teacher", "NOBODY")
     with pytest.raises(ValueError, match="active_teacher"):
         app.configured_active_teacher()
+
+
+def test_export_filename_is_entered_and_bare_name_goes_to_export_folder(isolated_app, monkeypatch, tmp_path):
+    folder = tmp_path / "exports"
+    monkeypatch.setattr(app, "TEST_EXPORT_DIR", folder)
+    seen = {}
+    monkeypatch.setattr(app, "export_test_data", lambda path: seen.setdefault("path", path))
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or "my_results")
+    app.action_export_test_data()
+    assert prompts and "Target filename" in prompts[0]
+    assert seen["path"] == folder / "my_results.xlsx"

@@ -13,6 +13,7 @@ import mimetypes
 import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time
@@ -911,7 +912,8 @@ def ask_export_path(default_path: Path, include_teacher: bool = True) -> Path:
 
     output_path = Path(target)
     if not output_path.is_absolute():
-        output_path = APP_DIR / output_path
+        # A bare file name goes into this export's own folder; a relative path is taken from the app folder.
+        output_path = default_path.parent / output_path if output_path.parent == Path(".") else APP_DIR / output_path
     if not output_path.suffix:
         output_path = output_path.with_suffix(".xlsx")
     return output_path
@@ -1644,6 +1646,7 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
             ("studenttestdata", "Student Test Data"),
             ("init", "Init"),
             ("config", "Config"),
+            ("web.start", "Start web interface"),
         ],
         "Exit",
     ),
@@ -1723,12 +1726,13 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
 }
 
 # Until a teacher is chosen, only these entries can be selected or run.
-PRE_TEACHER_CODES = {"init", "init.teacher"}
+PRE_TEACHER_CODES = {"init", "init.teacher", "web.start"}  # the web UI can set the teacher itself
 
 # Leaf code -> name of the module-level function that runs it. Names are looked
 # up when the entry runs, so the functions can be defined anywhere in this file.
 ACTIONS: dict[str, str] = {
     "init.teacher": "select_teacher",
+    "web.start": "start_web_interface",
     "studentdetails.import.markbook": "import_selected_workbooks",
     "studentdetails.export.allteachers.singlesheet": "action_export_all_rows",
     "studentdetails.export.allteachers.sheetperclass": "action_export_all_classes",
@@ -1736,7 +1740,7 @@ ACTIONS: dict[str, str] = {
     "studentdetails.export.currentteacher.sheetperclass": "action_export_teacher_classes",
     "studenttestdata.import.msforms": "import_msforms_test",
     "studenttestdata.import.custom": "import_custom_test",
-    "studenttestdata.export.studentandtestdata": "export_test_data",
+    "studenttestdata.export.studentandtestdata": "action_export_test_data",
     "config.db.init": "action_init_database",
     "config.db.clear": "clear_database",
     "config.db.checkimages": "action_check_images",
@@ -1746,6 +1750,23 @@ ACTIONS: dict[str, str] = {
     "config.student.purgedeleted": "action_purge_deleted",
     "config.student.resetupdates": "action_reset_updates",
 }
+
+
+def start_web_interface() -> None:
+    """Serve the menu as a web page until Ctrl+C, then return to the menu."""
+    # When this file is run as a script it is module '__main__'; make the web app
+    # share this module's state (active teacher, config) rather than import a copy.
+    sys.modules.setdefault("app", sys.modules[__name__])
+    import webapp
+
+    port_text = input("Port [5000]: ").strip() or "5000"
+    if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
+        raise ValueError(f"Invalid port: {port_text}")
+    try:
+        webapp.serve("127.0.0.1", int(port_text))
+    except KeyboardInterrupt:
+        pass
+    print("\nWeb interface stopped.")
 
 
 def action_export_teacher_rows() -> None:
@@ -1768,6 +1789,11 @@ def action_export_all_classes() -> None:
     folder = STUDENT_EXPORT_DIRS["allteachers.sheetperclass"]
     output_path = ask_export_path(all_teachers_export_filename(folder / CLASS_EXPORT_FILE.name), include_teacher=False)
     export_by_class(output_path, all_teachers=True)
+
+
+def action_export_test_data() -> None:
+    default = next_free_path(TEST_EXPORT_DIR, "test_results_export")
+    export_test_data(ask_export_path(default, include_teacher=False))
 
 
 def action_init_database() -> None:

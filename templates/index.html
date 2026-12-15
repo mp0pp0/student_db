@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>Markbook</title>
+<link rel="stylesheet" href="/static/vendor/tom-select/tom-select.default.min.css">
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1c2330; --muted: #5b6577; --line: #c9d0dc;
+    --root: #1c2330; --focus: #1b5fc1;
+    --b0: #1b5fc1; --b1: #0e7a5a; --b2: #9a5b00; --b3: #6a45e0;
+    --ok: #0e7a5a; --err: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161d; --panel: #1b212b; --ink: #e8ecf3; --muted: #9aa5b8; --line: #3a4455;
+      --root: #e8ecf3; --focus: #7aa7ff;
+      --b0: #4d8df0; --b1: #2bb58a; --b2: #e0a13a; --b3: #9a82ff;
+      --ok: #2bb58a; --err: #ff8a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--ink); display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  header .spacer { flex: 1; }
+  label.teacher { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  select, input[type=text], button { font: inherit; color: inherit; }
+  select, input[type=text] { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  .flag { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .flag.on { color: var(--ok); border-color: var(--ok); }
+  main { flex: 1; display: flex; min-height: 0; }
+  #map { flex: 1; overflow: auto; position: relative; }
+  #canvas { position: relative; min-width: 100%; min-height: 100%; }
+  #links { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+  #links path { fill: none; stroke-width: 2.5; stroke-linecap: round; opacity: .7; }
+  .node {
+    position: absolute; height: 38px; width: 200px; display: flex; align-items: center; gap: 8px;
+    padding: 0 12px; border-radius: 999px; cursor: pointer; user-select: none;
+    border: 2px solid var(--c, var(--line)); background: var(--panel); color: var(--ink);
+    transition: left .28s ease, top .28s ease, opacity .28s ease, box-shadow .15s;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .node .label { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .node .tag { font-size: 11px; color: var(--muted); }
+  .node.top { background: var(--c); color: #fff; font-weight: 600; }
+  .node.top .tag { color: #ffffffcc; }
+  .node.root { background: var(--root); color: var(--bg); border-color: var(--root); font-weight: 700; width: 130px; justify-content: center; cursor: default; }
+  .node.entering { opacity: 0; }
+  .node.locked { opacity: .45; cursor: not-allowed; }
+  .node.selected { box-shadow: 0 0 0 3px var(--focus); }
+  .node.dropping { box-shadow: 0 0 0 3px var(--ok); background: color-mix(in srgb, var(--ok) 18%, var(--panel)); }
+  .node:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  #dock { display: none; background: var(--panel); border-top: 1px solid var(--line); max-height: 45vh; overflow: auto; }
+  #dock:has(.open) { display: flex; flex-wrap: wrap; }
+  aside { flex: 1 1 420px; min-width: 0; background: var(--panel); display: none; flex-direction: column; }
+  aside.open { display: flex; }
+  aside .head { padding: 14px 16px 8px; border-bottom: 1px solid var(--line); }
+  aside .crumb { color: var(--muted); font-size: 12px; }
+  aside h2 { margin: 2px 0 4px; font-size: 17px; }
+  aside code { font-size: 12px; background: var(--bg); padding: 2px 6px; border-radius: 4px; }
+  aside .body { padding: 12px 16px; overflow: auto; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+  .btn { background: var(--focus); color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
+  @media (prefers-color-scheme: dark) { .btn { color: #0b1020; } }
+  .btn.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 500; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .drop { border: 2px dashed var(--line); border-radius: 10px; padding: 18px; text-align: center; color: var(--muted); cursor: pointer; }
+  .drop.over { border-color: var(--ok); color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .empty { color: var(--muted); font-size: 13px; }
+  pre#out { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-height: 90px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.45 ui-monospace, monospace; }
+  .prompt { display: none; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--focus); border-radius: 8px; }
+  .prompt.show { display: flex; }
+  .prompt .q { font-weight: 600; white-space: pre-wrap; }
+  .prompt input { flex: 1; }
+  .teachers { display: flex; flex-wrap: wrap; gap: 8px; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 80vw; }
+  #toast.show { opacity: 1; }
+  #toast.err { background: var(--err); color: #fff; }
+  .runbar { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
+  #filebar { display: none; flex: 1 1 420px; min-width: 0; background: var(--panel); border-left: 1px solid var(--line); padding: 10px 18px 14px; }
+  #filebar.open { display: block; }
+  #filebar .fz { display: flex; gap: 16px; align-items: stretch; flex-wrap: wrap; }
+  #filebar .drop { flex: 1 1 260px; display: flex; align-items: center; justify-content: center; padding: 12px; }
+  #filebar .filepick { flex: 2 1 320px; }
+  .filepick .row { margin-top: 8px; flex-wrap: wrap; }
+  .btn.small { padding: 4px 10px; font-size: 13px; }
+  .ts-wrapper { font-size: 13px; }
+  .ts-control, .ts-dropdown, .ts-control input { background: var(--panel); color: var(--ink); border-color: var(--line); }
+  .ts-wrapper.multi .ts-control > div { background: var(--bg); color: var(--ink); border: 1px solid var(--line); }
+  .ts-dropdown .option .sz { color: var(--muted); float: right; margin-left: 12px; }
+  .ts-dropdown .active { background: color-mix(in srgb, var(--focus) 18%, var(--panel)); color: var(--ink); }
+  .ts-dropdown .no-results, .ts-dropdown .optgroup-header { color: var(--muted); background: var(--panel); }
+  .ts-dropdown { z-index: 20; }
+  #viewer { position: fixed; inset: 0; background: #0009; display: none; align-items: center; justify-content: center; z-index: 10; padding: 3vh 3vw; }
+  #viewer.open { display: flex; }
+  #viewer .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; width: 100%; height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  #viewer .bar { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  #viewer .bar h2 { margin: 0; font-size: 15px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #viewer .tabs { display: flex; gap: 4px; padding: 8px 14px 0; overflow-x: auto; }
+  #viewer .tab { border: 1px solid var(--line); border-bottom: 0; border-radius: 6px 6px 0 0; padding: 4px 12px; cursor: pointer; background: var(--bg); white-space: nowrap; }
+  #viewer .tab.on { background: var(--panel); font-weight: 600; box-shadow: 0 2px 0 var(--panel); }
+  #viewer .grid { flex: 1; overflow: auto; border-top: 1px solid var(--line); }
+  #viewer table { border-collapse: collapse; font-size: 12.5px; }
+  #viewer td, #viewer th { border: 1px solid var(--line); padding: 3px 8px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #viewer th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+  #viewer td.rn { color: var(--muted); background: var(--bg); text-align: right; position: sticky; left: 0; }
+  #viewer td.num { text-align: right; }
+  #viewer .note { padding: 6px 14px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Markbook</h1>
+  <span class="spacer"></span>
+  <span id="devflag" class="flag">DEV</span>
+  <span id="debugflag" class="flag">DEBUG</span>
+  <label class="teacher">Active teacher <select id="teacher"></select></label>
+</header>
+<main>
+  <div id="map"><div id="canvas"><svg id="links" width="10" height="10"></svg></div></div>
+</main>
+<div id="dock">
+  <aside id="panel" aria-live="polite"></aside>
+  <section id="filebar" aria-label="Files"></section>
+</div>
+<div id="viewer" role="dialog" aria-modal="true" aria-label="Workbook preview">
+  <div class="card"><div class="bar"><h2 id="vtitle"></h2><a class="btn secondary" id="vdl" download>Download</a><button class="btn secondary" id="vclose">Close (Esc)</button></div>
+  <div class="tabs" id="vtabs"></div><div class="grid" id="vgrid"></div><div class="note" id="vnote"></div></div>
+</div>
+<div id="toast" role="status"></div>
+<script src="/static/vendor/tom-select/tom-select.complete.min.js"></script>
+<script>
+const CSRF = document.querySelector('meta[name=csrf-token]').content;
+const ROW = 52, COLW = 250, PAD = 24;
+let tree = null, state = {}, expanded = new Set(['root']), selected = null;
+let job = {id: null, offset: 0, running: false}, pollTimer = null;
+const nodeEls = new Map();
+const $ = (s, r = document) => r.querySelector(s);
+
+async function api(path, opts = {}) {
+  const init = {method: opts.method || 'GET', headers: {'X-CSRF-Token': CSRF}};
+  if (opts.json !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.json); }
+  if (opts.form) init.body = opts.form;
+  const res = await fetch(path, init);
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+  if (!res.ok) throw new Error(data?.error || res.statusText);
+  return data;
+}
+let toastTimer;
+function toast(msg, err = false) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', err ? 5000 : 2800);
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+
+// ---- tree ---------------------------------------------------------------
+function index(node, parent = null, branch = -1, depth = 0) {
+  node.parent = parent; node.depth = depth; node.branch = depth === 1 ? parent.children.indexOf(node) : branch;
+  (node.children || []).forEach(c => index(c, node, node.branch, depth + 1));
+}
+const byCode = (node, code) => node.code === code ? node : (node.children || []).map(c => byCode(c, code)).find(Boolean);
+const pathOf = node => { const p = []; for (let n = node; n && n.parent; n = n.parent) p.unshift(n.label); return p; };
+
+function layout() {
+  let y = PAD; const visible = [];
+  (function place(node) {
+    visible.push(node);
+    const kids = expanded.has(node.code) ? (node.children || []) : [];
+    if (!kids.length) { node.y = y; y += ROW; }
+    else { kids.forEach(place); node.y = (kids[0].y + kids[kids.length - 1].y) / 2; }
+    node.x = PAD + node.depth * COLW;
+  })(tree);
+  return {visible, height: y + PAD};
+}
+
+function nodeClass(n) { return 'node' + (n.depth === 0 ? ' root' : n.depth === 1 ? ' top' : '') +
+  (n.locked ? ' locked' : '') + (selected === n.code ? ' selected' : ''); }
+function tagFor(n) {
+  if (n.children) return expanded.has(n.code) ? '◂' : '▸ ' + n.children.length;
+  if (n.folder?.mode === 'upload') return '⇪ drop';
+  if (n.folder?.mode === 'download') return '⇩';
+  return '▶';
+}
+
+function render() {
+  const {visible, height} = layout();
+  const canvas = $('#canvas'), keep = new Set(visible.map(n => n.code));
+  for (const [code, el] of nodeEls) if (!keep.has(code)) { el.remove(); nodeEls.delete(code); }
+  for (const n of visible) {
+    let el = nodeEls.get(n.code);
+    if (!el) {
+      el = document.createElement('div'); el.tabIndex = 0; el.setAttribute('role', 'button');
+      el.innerHTML = '<span class="label"></span><span class="tag"></span>';
+      const from = n.parent || n; el.style.left = (from.x ?? n.x) + 'px'; el.style.top = (from.y ?? n.y) + 'px';
+      el.classList.add('entering'); canvas.appendChild(el); nodeEls.set(n.code, el);
+      el.addEventListener('click', () => activate(n.code));
+      el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(n.code); } });
+      el.addEventListener('dragover', e => { if (n.folder?.mode === 'upload') { e.preventDefault(); el.classList.add('dropping'); } });
+      el.addEventListener('dragleave', () => el.classList.remove('dropping'));
+      el.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); el.classList.remove('dropping'); dropOnNode(n, e.dataTransfer.files); });
+      requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('entering')));
+    }
+    el.className = nodeClass(n) + (el.classList.contains('entering') ? ' entering' : '');
+    if (n.branch >= 0) el.style.setProperty('--c', `var(--b${n.branch % 4})`);
+    el.firstChild.textContent = n.label; el.lastChild.textContent = tagFor(n); el.title = n.code === 'root' ? '' : n.code;
+    el.style.left = n.x + 'px'; el.style.top = n.y + 'px';
+  }
+  canvas.style.width = (PAD * 2 + COLW * (Math.max(...visible.map(n => n.depth)) + 1)) + 'px';
+  canvas.style.height = height + 'px';
+  animateLinks(visible);
+}
+
+let linkRaf = 0;
+function animateLinks(visible) {
+  cancelAnimationFrame(linkRaf);
+  const svg = $('#links'), end = performance.now() + 380;
+  const frame = () => {
+    const cr = $('#canvas').getBoundingClientRect(); let html = '';
+    for (const n of visible) if (n.parent && nodeEls.has(n.code) && nodeEls.has(n.parent.code)) {
+      const a = nodeEls.get(n.parent.code).getBoundingClientRect(), b = nodeEls.get(n.code).getBoundingClientRect();
+      const x1 = a.right - cr.left, y1 = a.top + a.height / 2 - cr.top, x2 = b.left - cr.left, y2 = b.top + b.height / 2 - cr.top;
+      const mx = (x1 + x2) / 2, color = n.branch >= 0 ? `var(--b${n.branch % 4})` : 'var(--line)';
+      html += `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" stroke="${color}"/>`;
+    }
+    svg.innerHTML = html;
+    svg.setAttribute('width', cr.width); svg.setAttribute('height', cr.height);
+    if (performance.now() < end) linkRaf = requestAnimationFrame(frame);
+  };
+  frame();
+}
+
+function activate(code) {
+  const n = byCode(tree, code);
+  if (!n || n.depth === 0) return;
+  if (n.locked) { toast('Choose an active teacher first (Init).', true); return; }
+  if (n.children) {
+    if (expanded.has(code)) { collapse(n); }
+    else { n.parent.children.forEach(s => collapse(s)); expanded.add(code); }
+    render(); return;
+  }
+  selected = code; render(); openPanel(n);
+}
+function collapse(n) { expanded.delete(n.code); (n.children || []).forEach(collapse); }
+
+// ---- panel --------------------------------------------------------------
+async function openPanel(n) {
+  const panel = $('#panel'); panel.className = 'open';
+  const crumb = pathOf(n).slice(0, -1).map(esc).join(' › ');
+  const isInit = n.code === 'init.teacher';
+  panel.innerHTML = `
+    <div class="head"><div class="crumb">${crumb}</div><h2>${esc(n.label)}</h2><code>${esc(n.code)}</code></div>
+    <div class="body">
+      ${isInit ? `<section><h3>Set active teacher</h3><div class="teachers" id="teachers"></div></section>` : ``}
+      ${isInit ? '' : `<section><h3>Output</h3>
+        <div class="prompt" id="prompt"><div class="q" id="q"></div><div class="row"><input type="text" id="answer" autocomplete="off"><button class="btn" id="send">Send</button></div></div>
+        <pre id="out"></pre></section>
+      <div class="row runbar"><button class="btn" id="run">Run</button><button class="btn secondary" id="cancel" disabled>Cancel</button>
+        ${n.folder ? '<button class="btn secondary" id="fopen" disabled>Open selected</button>' : ''}
+        <span class="empty" id="runstate"></span></div>`}
+    </div>`;
+  const bar = $('#filebar');
+  bar.className = n.folder ? 'open' : '';
+  bar.innerHTML = n.folder ? `<h3>${n.folder.mode === 'upload' ? 'Files waiting for import' : 'Output files'} <span class="empty">· ${esc(n.folder.path)}</span></h3>
+    <div class="fz">
+      ${n.folder.mode === 'upload' ? `<div class="drop" id="drop" tabindex="0">Drop Excel files here, or click to choose<input id="pick" type="file" multiple hidden accept=".xlsx,.xlsm"></div>` : ''}
+      <div class="filepick"><select id="files"></select></div>
+    </div>` : '';
+  if (isInit) {
+    $('#teachers').innerHTML = state.teachers.map(t =>
+      `<button class="btn ${t === state.teacher ? '' : 'secondary'}" data-t="${esc(t)}">${esc(t)}</button>`).join('');
+    $('#teachers').onclick = e => e.target.dataset.t && setTeacher(e.target.dataset.t);
+  } else {
+    $('#run').onclick = () => runEntry(n.code);
+    $('#cancel').onclick = () => api('/api/job/cancel', {method: 'POST', json: {}});
+    $('#send').onclick = sendAnswer;
+    $('#answer').onkeydown = e => { if (e.key === 'Enter') sendAnswer(); };
+    if (job.code === n.code) { $('#out').textContent = job.text || ''; }
+    syncJobUI();
+  }
+  if (n.folder?.mode === 'upload') {
+    const drop = $('#drop'), pick = $('#pick');
+    drop.onclick = () => pick.click();
+    drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') pick.click(); };
+    pick.onchange = () => { upload(n.code, pick.files); pick.value = ''; };
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+    drop.ondragleave = () => drop.classList.remove('over');
+    drop.ondrop = e => { e.preventDefault(); e.stopPropagation(); drop.classList.remove('over'); upload(n.code, e.dataTransfer.files); };
+  }
+  fileSel_keep = '';
+  if (n.folder) refreshFiles(n);
+}
+
+let fileSel = null, fileSel_keep = '';
+async function refreshFiles(n, select) {
+  const el = $('#files'); if (!el || selected !== n.code) return;
+  try {
+    const d = await api('/api/files/' + encodeURIComponent(n.code));
+    if (fileSel) { try { fileSel.destroy(); } catch (_) {} fileSel = null; }
+    const want = select || fileSel_keep;
+    const empty = d.mode === 'upload' ? 'No files yet.' : 'Nothing exported yet.';
+    fileSel = new TomSelect(el, {
+      options: d.files, valueField: 'name', labelField: 'name', searchField: ['name'],
+      items: d.files.some(f => f.name === want) ? [want] : [],
+      maxItems: 1, create: false, dropdownParent: 'body',
+      placeholder: d.files.length ? 'Search and select a file…' : empty,
+      render: {
+        option: (f, e) => `<div><span class="sz">${fmtSize(f.size)}</span>${e(f.name)}</div>`,
+        item: (f, e) => `<div>${e(f.name)}</div>`,
+        no_results: () => '<div class="no-results">No matching files</div>',
+      },
+      onChange: syncFileButtons,
+    });
+    const ts = fileSel, place = ts.positionDropdown.bind(ts);
+    ts.positionDropdown = () => {
+      place();
+      const dd = ts.dropdown, c = ts.control.getBoundingClientRect();
+      if (c.bottom + dd.offsetHeight > window.innerHeight && c.top > dd.offsetHeight) dd.style.top = (c.top + window.scrollY - dd.offsetHeight) + 'px';
+    };
+    if (!d.files.length) fileSel.disable();
+    $('#fopen').onclick = () => fileSel.items[0] && openWorkbooks(n.code, [fileSel.items[0]]);
+    syncFileButtons();
+  } catch (e) { toast(e.message, true); }
+}
+function syncFileButtons() {
+  fileSel_keep = fileSel && fileSel.items[0] || '';
+  const o = $('#fopen'); if (o) o.disabled = !fileSel_keep;
+}
+function fileUrl(code, name) { return `/api/files/${encodeURIComponent(code)}/${encodeURIComponent(name)}`; }
+
+// ---- workbook viewer ----------------------------------------------------
+let viewerSheets = [];
+async function openWorkbooks(code, names) {
+  if (!names.length) return;
+  try {
+    const ds = await Promise.all(names.map(name => api(`/api/preview/${encodeURIComponent(code)}/${encodeURIComponent(name)}`)));
+    const multi = ds.length > 1;
+    viewerSheets = ds.flatMap(d => d.sheets.map(sh => ({...sh, name: multi ? `${d.name} › ${sh.name}` : sh.name})));
+    $('#vtitle').textContent = multi ? `${ds.length} workbooks` : ds[0].name;
+    $('#vdl').style.display = multi ? 'none' : '';
+    $('#vdl').href = fileUrl(code, names[0]);
+    $('#vnote').dataset.limit = `Showing at most ${ds[0].max_rows} rows and ${ds[0].max_cols} columns per sheet.`;
+    $('#viewer').classList.add('open'); $('#vclose').focus(); showSheet(0);
+  } catch (e) { toast(e.message, true); }
+}
+function showSheet(i) {
+  const s = viewerSheets[i];
+  $('#vtabs').innerHTML = viewerSheets.map((x, k) => `<div class="tab ${k === i ? 'on' : ''}" data-i="${k}">${esc(x.name)}</div>`).join('');
+  const cols = Math.max(0, ...s.rows.map(r => r.length));
+  const head = '<tr><th></th>' + Array.from({length: cols}, (_, c) => `<th>${colName(c)}</th>`).join('') + '</tr>';
+  const body = s.rows.map((r, k) => `<tr><td class="rn">${k + 1}</td>` + r.map(v =>
+    `<td class="${typeof v === 'number' ? 'num' : ''}" title="${esc(v)}">${esc(v)}</td>`).join('') + '</tr>').join('');
+  $('#vgrid').innerHTML = s.rows.length ? `<table>${head}${body}</table>` : '<p class="empty" style="padding:14px">This sheet is empty.</p>';
+  $('#vnote').textContent = (s.truncated ? $('#vnote').dataset.limit : '') || `${s.rows.length} row(s)`;
+}
+function colName(c) { let s = ''; for (c++; c > 0; c = Math.floor((c - 1) / 26)) s = String.fromCharCode(65 + (c - 1) % 26) + s; return s; }
+$('#vtabs').onclick = e => e.target.dataset.i !== undefined && showSheet(+e.target.dataset.i);
+const closeViewer = () => $('#viewer').classList.remove('open');
+$('#vclose').onclick = closeViewer;
+$('#viewer').onclick = e => { if (e.target.id === 'viewer') closeViewer(); };
+window.addEventListener('keydown', e => { if (e.key === 'Escape') closeViewer(); });
+
+async function upload(code, files) {
+  if (!files || !files.length) return;
+  let last = '';
+  const form = new FormData(); [...files].forEach(f => form.append('files', f));
+  try {
+    const r = await api('/api/files/' + encodeURIComponent(code), {method: 'POST', form});
+    last = r.saved[r.saved.length - 1] || '';
+    toast(`Uploaded ${r.saved.length} file(s)` + (r.rejected.length ? `; rejected: ${r.rejected.join('; ')}` : ''), r.rejected.length > 0);
+  } catch (e) { toast(e.message, true); }
+  const n = byCode(tree, code); if (n && selected === code) refreshFiles(n, last);
+}
+async function dropOnNode(n, files) {
+  await upload(n.code, files);
+  if (selected !== n.code) { selected = n.code; render(); openPanel(n); }
+}
+
+// ---- running ------------------------------------------------------------
+async function runEntry(code) {
+  try {
+    await api('/api/run', {method: 'POST', json: {code}});
+    job = {id: null, offset: 0, running: true, code, text: ''};
+    $('#out').textContent = ''; syncJobUI(); poll();
+  } catch (e) { toast(e.message, true); }
+}
+async function sendAnswer() {
+  const input = $('#answer'); if (!input) return;
+  const text = input.value; input.value = '';
+  try { await api('/api/job/answer', {method: 'POST', json: {text}}); poll(); } catch (e) { toast(e.message, true); }
+}
+function syncJobUI() {
+  const run = $('#run'); if (!run) return;
+  const mine = job.code === selected;
+  run.disabled = job.running; $('#cancel').disabled = !(job.running && mine);
+  $('#runstate').textContent = job.running ? (mine ? 'Running…' : 'Another entry is running') : '';
+}
+async function poll() {
+  clearTimeout(pollTimer);
+  try {
+    const d = await api('/api/job?since=' + (job.offset || 0));
+    const out = $('#out');
+    if (d.id) {
+      if (d.output) { job.text = (job.text || '') + d.output; if (out && job.code === selected) { out.textContent = job.text; out.scrollTop = out.scrollHeight; } }
+      job.offset = d.offset; job.running = d.running; job.code = job.code || d.code;
+      const box = $('#prompt');
+      if (box) { box.classList.toggle('show', !!d.prompt && job.code === selected); if (d.prompt) { $('#q').textContent = d.prompt; $('#answer').focus(); } }
+    }
+    syncJobUI();
+    if (d.running) pollTimer = setTimeout(poll, 350);
+    else if (d.id) { await loadAll(); const n = byCode(tree, selected); if (n) refreshFiles(n); }
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---- state --------------------------------------------------------------
+async function setTeacher(name) {
+  try { await api('/api/teacher', {method: 'POST', json: {teacher: name}}); await loadAll(); toast('Active teacher: ' + name); const n = byCode(tree, selected); if (n) openPanel(n); }
+  catch (e) { toast(e.message, true); }
+}
+async function loadAll() {
+  [state, tree] = await Promise.all([api('/api/state'), api('/api/menu')]);
+  index(tree);
+  $('#teacher').innerHTML = (state.teacher ? '' : '<option value="">— choose —</option>') +
+    state.teachers.map(t => `<option ${t === state.teacher ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  $('#devflag').className = 'flag' + (state.dev ? ' on' : ''); $('#debugflag').className = 'flag' + (state.debug ? ' on' : '');
+  if (!state.teacher) expanded.add('init');
+  render();
+}
+$('#teacher').onchange = e => e.target.value && setTeacher(e.target.value);
+
+// Dropping a file anywhere else must not make the browser open it.
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) toast('Drop files onto an Import node (⇪) or its drop zone.', true); });
+window.addEventListener('resize', () => animateLinks(layout().visible));
+
+loadAll().then(() => api('/api/job')).then(d => { if (d.running) { job = {id: d.id, offset: 0, running: true, code: d.code, text: ''}; poll(); } });
+</script>
+</body>
+</html>

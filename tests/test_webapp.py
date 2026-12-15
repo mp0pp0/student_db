@@ -1,0 +1,268 @@
+import io
+import time
+
+import pytest
+
+import app
+import webapp
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "db" / "markbook.db")
+    monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", tmp_path / "StudentDetails" / "Import" / "FromMarkbook")
+    monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", tmp_path / "msforms")
+    monkeypatch.setattr(app, "CUSTOM_IMPORT_DIR", tmp_path / "custom")
+    monkeypatch.setattr(app, "TEST_EXPORT_DIR", tmp_path / "test_export")
+    monkeypatch.setattr(app, "APP_DIR", tmp_path)
+    web = webapp.create_app()
+    web.config["TESTING"] = True
+    client = web.test_client()
+    client.csrf = {"X-CSRF-Token": web.extensions["csrf_token"]}
+    client.router = web.extensions["router"]
+    yield client
+    job = client.router.job
+    if job and job.running:
+        job.cancel()
+        job.thread.join(2)
+    client.router.uninstall()
+
+
+XLSX = b"PK\x03\x04" + b"\x00" * 20
+
+
+def wait_done(client, timeout=3):
+    end = time.time() + timeout
+    while time.time() < end:
+        data = client.get("/api/job").get_json()
+        if not data["running"]:
+            return data
+        time.sleep(0.02)
+    raise AssertionError("job did not finish")
+
+
+def test_menu_tree_mirrors_menus_and_marks_folders(client):
+    tree = client.get("/api/menu").get_json()
+    assert [c["code"] for c in tree["children"]] == ["studentdetails", "studenttestdata", "init", "config"]
+
+    def find(node, code):
+        if node["code"] == code:
+            return node
+        return next((r for c in node.get("children", []) if (r := find(c, code))), None)
+
+    assert find(tree, "studentdetails.export.currentteacher")["label"] == "Current Teacher (MZP)"
+    assert find(tree, "studenttestdata.import.msforms")["folder"]["mode"] == "upload"
+    assert find(tree, "studenttestdata.export.studentandtestdata")["folder"]["mode"] == "download"
+    assert find(tree, "config.mode.dev")["label"].startswith("DEV mode [")
+
+
+def test_entries_are_locked_until_a_teacher_is_chosen(client, monkeypatch):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
+    tree = client.get("/api/menu").get_json()
+    locked = {c["code"]: c["locked"] for c in tree["children"]}
+    assert locked == {"studentdetails": True, "studenttestdata": True, "init": False, "config": True}
+    assert client.post("/api/run", json={"code": "config.db.init"}, headers=client.csrf).status_code == 409
+
+    assert client.post("/api/teacher", json={"teacher": "dfb"}, headers=client.csrf).get_json() == {"teacher": "DFB"}
+    assert client.post("/api/teacher", json={"teacher": "NOBODY"}, headers=client.csrf).status_code == 404
+
+
+def test_post_requires_csrf_token_and_local_host(client):
+    assert client.post("/api/run", json={"code": "config.db.init"}).status_code == 403
+    assert client.get("/api/menu", headers={"Host": "evil.example"}).status_code == 403
+    assert client.get("/api/menu", headers={"Host": "localhost:5000"}).status_code == 200
+
+
+def test_run_streams_output_and_prompts(client, monkeypatch):
+    def action():
+        print("hello")
+        name = input("Your name: ")
+        print(f"hi {name}")
+
+    monkeypatch.setattr(app, "action_init_database", action)
+    assert client.post("/api/run", json={"code": "config.db.init"}, headers=client.csrf).status_code == 200
+
+    end = time.time() + 3
+    while time.time() < end:
+        data = client.get("/api/job").get_json()
+        if data["prompt"]:
+            break
+        time.sleep(0.02)
+    assert data["prompt"] == "Your name: " and "hello" in data["output"]
+    assert client.post("/api/job/answer", json={"text": "Ada"}, headers=client.csrf).status_code == 200
+
+    final = wait_done(client)
+    assert "Your name: Ada" in final["output"] and "hi Ada" in final["output"] and "Done." in final["output"]
+    assert client.get(f"/api/job?since={final['offset']}").get_json()["output"] == ""
+
+
+def test_run_reports_errors_and_rejects_menus_and_unknown_codes(client, monkeypatch):
+    def boom():
+        raise ValueError("bad thing")
+
+    monkeypatch.setattr(app, "action_init_database", boom)
+    client.post("/api/run", json={"code": "config.db.init"}, headers=client.csrf)
+    assert "Error: bad thing" in wait_done(client)["output"]
+
+    assert client.post("/api/run", json={"code": "config"}, headers=client.csrf).status_code == 404
+    assert client.post("/api/run", json={"code": "nope"}, headers=client.csrf).status_code == 404
+
+
+def test_cancel_unblocks_a_waiting_prompt(client, monkeypatch):
+    monkeypatch.setattr(app, "action_init_database", lambda: input("Wait: "))
+    client.post("/api/run", json={"code": "config.db.init"}, headers=client.csrf)
+    time.sleep(0.2)
+    client.post("/api/job/cancel", headers=client.csrf)
+    assert "Cancelled." in wait_done(client)["output"]
+
+
+def test_only_one_job_at_a_time(client, monkeypatch):
+    monkeypatch.setattr(app, "action_init_database", lambda: input("Wait: "))
+    client.post("/api/run", json={"code": "config.db.init"}, headers=client.csrf)
+    assert client.post("/api/run", json={"code": "config.db.init"}, headers=client.csrf).status_code == 409
+
+
+def test_upload_saves_valid_excel_and_never_overwrites(client, tmp_path):
+    url = "/api/files/studenttestdata.import.msforms"
+    assert client.get(url).get_json()["files"] == []
+    assert not (tmp_path / "msforms").exists()  # lazy: listing creates nothing
+
+    data = {"files": [(io.BytesIO(XLSX), "Quiz one.xlsx")]}
+    first = client.post(url, data=data, headers=client.csrf, content_type="multipart/form-data")
+    assert first.get_json()["saved"] == ["Quiz one.xlsx"]
+    data = {"files": [(io.BytesIO(XLSX), "Quiz one.xlsx")]}
+    second = client.post(url, data=data, headers=client.csrf, content_type="multipart/form-data")
+    assert second.get_json()["saved"] == ["Quiz one_1.xlsx"]
+    assert sorted(f["name"] for f in client.get(url).get_json()["files"]) == ["Quiz one.xlsx", "Quiz one_1.xlsx"]
+
+
+def test_upload_rejects_bad_names_types_and_content(client, tmp_path):
+    url = "/api/files/studenttestdata.import.msforms"
+
+    def post(name, content=XLSX):
+        return client.post(url, data={"files": [(io.BytesIO(content), name)]}, headers=client.csrf,
+                           content_type="multipart/form-data")
+
+    assert post("notes.txt").status_code == 400
+    assert post("fake.xlsx", b"not a zip").status_code == 400
+    assert post(".hidden.xlsx").status_code == 400
+    assert post("macro.xlsm").status_code == 400  # msforms accepts .xlsx only
+    traversal = post("../../escape.xlsx")
+    assert traversal.get_json()["saved"] == ["escape.xlsx"]
+    assert (tmp_path / "msforms" / "escape.xlsx").exists() and not (tmp_path.parent / "escape.xlsx").exists()
+    assert client.post("/api/files/studenttestdata.import.msforms", data={}, headers=client.csrf).status_code == 404
+    assert post("x.xlsx").status_code == 200
+
+    markbook = client.post("/api/files/studentdetails.import.markbook",
+                           data={"files": [(io.BytesIO(XLSX), "book.xlsm")]}, headers=client.csrf,
+                           content_type="multipart/form-data")
+    assert markbook.get_json()["saved"] == ["book.xlsm"]
+
+
+def test_download_only_entries_refuse_uploads_and_serve_files(client, tmp_path):
+    code = "studenttestdata.export.studentandtestdata"
+    assert client.post(f"/api/files/{code}", data={"files": [(io.BytesIO(XLSX), "a.xlsx")]}, headers=client.csrf,
+                       content_type="multipart/form-data").status_code == 404
+    (tmp_path / "test_export").mkdir()
+    (tmp_path / "test_export" / "out.xlsx").write_bytes(XLSX)
+    (tmp_path / "secret.txt").write_text("nope")
+
+    response = client.get(f"/api/files/{code}/out.xlsx")
+    assert response.status_code == 200 and response.data == XLSX
+    assert client.get(f"/api/files/{code}/../secret.txt").status_code == 404
+    assert client.get("/api/files/config.db.init").status_code == 404
+
+
+def test_index_page_embeds_csrf_token(client):
+    html = client.get("/").get_data(as_text=True)
+    assert 'name="csrf-token"' in html and "Markbook" in html
+
+
+def test_web_start_is_a_cli_menu_entry_but_not_in_the_browser(client):
+    assert ("web.start", "Start web interface") in app.MENUS["main"][1]
+    assert "web.start" in app.ACTIONS and "web.start" in app.PRE_TEACHER_CODES
+    tree = client.get("/api/menu").get_json()
+    assert "web.start" not in [c["code"] for c in tree["children"]]
+    assert client.post("/api/run", json={"code": "web.start"}, headers=client.csrf).status_code == 404
+
+
+def test_start_web_interface_serves_on_chosen_port_and_returns_on_ctrl_c(monkeypatch, capsys):
+    calls = []
+
+    def fake_serve(host, port):
+        calls.append((host, port))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(webapp, "serve", fake_serve)
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    app.start_web_interface()
+    monkeypatch.setattr("builtins.input", lambda prompt: "8080")
+    app.start_web_interface()
+
+    assert calls == [("127.0.0.1", 5000), ("127.0.0.1", 8080)]
+    assert "Web interface stopped." in capsys.readouterr().out
+
+    monkeypatch.setattr("builtins.input", lambda prompt: "abc")
+    with pytest.raises(ValueError, match="Invalid port"):
+        app.start_web_interface()
+
+
+def make_workbook(path, rows_per_sheet):
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    workbook.active.title = "First"
+    for index, rows in enumerate(rows_per_sheet):
+        sheet = workbook.active if index == 0 else workbook.create_sheet(f"Sheet{index + 1}")
+        for row in rows:
+            sheet.append(row)
+    workbook.save(path)
+
+
+def test_preview_returns_every_sheet_with_dates_and_blanks(client, tmp_path):
+    from datetime import datetime
+
+    folder = tmp_path / "test_export"
+    folder.mkdir()
+    make_workbook(folder / "out.xlsx", [[["Name", "Mark", "When"], ["Ada", 7, datetime(2026, 12, 5, 10)], [None, 1.5, None]], [["x"]]])
+
+    data = client.get("/api/preview/studenttestdata.export.studentandtestdata/out.xlsx").get_json()
+
+    assert data["name"] == "out.xlsx"
+    assert [s["name"] for s in data["sheets"]] == ["First", "Sheet2"]
+    assert data["sheets"][0]["rows"] == [["Name", "Mark", "When"], ["Ada", 7, "2026-12-05 10:00:00"], ["", 1.5, ""]]
+    assert data["sheets"][0]["truncated"] is False
+
+
+def test_preview_truncates_large_sheets(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(webapp, "PREVIEW_MAX_ROWS", 3)
+    monkeypatch.setattr(webapp, "PREVIEW_MAX_COLS", 2)
+    (tmp_path / "test_export").mkdir()
+    make_workbook(tmp_path / "test_export" / "big.xlsx", [[[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]])
+
+    sheet = client.get("/api/preview/studenttestdata.export.studentandtestdata/big.xlsx").get_json()["sheets"][0]
+
+    assert sheet["rows"] == [[1, 2], [4, 5], [7, 8]] and sheet["truncated"] is True
+
+
+def test_preview_refuses_other_files_traversal_and_corrupt_workbooks(client, tmp_path):
+    base = "/api/preview/studenttestdata.export.studentandtestdata/"
+    (tmp_path / "test_export").mkdir()
+    (tmp_path / "test_export" / "notes.txt").write_text("hi")
+    (tmp_path / "test_export" / "bad.xlsx").write_bytes(b"PK\x03\x04 not really")
+    (tmp_path / "secret.xlsx").write_bytes(XLSX)
+
+    assert client.get(base + "notes.txt").status_code == 404
+    assert client.get(base + "missing.xlsx").status_code == 404
+    assert client.get(base + "../secret.xlsx").status_code == 404
+    assert client.get(base + "bad.xlsx").status_code == 400
+    assert client.get("/api/preview/config.db.init/x.xlsx").status_code == 404
+
+
+def test_tom_select_is_vendored_and_used(client):
+    page = client.get("/").get_data(as_text=True)
+    assert "/static/vendor/tom-select/tom-select.complete.min.js" in page
+    assert "new TomSelect(" in page
+    for path in ("tom-select.complete.min.js", "tom-select.default.min.css", "LICENSE"):
+        assert client.get(f"/static/vendor/tom-select/{path}").status_code == 200
