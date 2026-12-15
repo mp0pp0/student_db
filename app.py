@@ -23,7 +23,7 @@ import pandas as pd
 import xlsxwriter
 from openpyxl import load_workbook
 
-from modules import custom_tests, quiz_report, spreadsheets, test_export
+from modules import custom_tests, spreadsheets, test_export
 from modules.change_tracking import (
     backfill_row_hashes,
     compound_key,
@@ -696,41 +696,6 @@ def import_custom_test(
     if result["skipped"]:
         print(f"Skipped (no matching student): {', '.join(result['skipped'])}")
     return result
-
-
-def generate_quiz_report() -> Path | None:
-    """Report PRESENT/MISSING per quiz and record total points against the master."""
-    master_path = master_path_or_error()
-    files = spreadsheet_files(MSFORMS_IMPORT_DIR)
-    if not files:
-        raise FileNotFoundError(f"No .xlsx exports found in {MSFORMS_IMPORT_DIR}")
-    selected = list(dict.fromkeys(choose_many(files)))
-    if not selected:
-        return None
-
-    master_records = spreadsheets.read_master(master_path, confirm_mapping)
-    quizzes = []
-    for path in selected:
-        class_name = confirm_quiz_classname(path)
-        if class_name is None:
-            raise SystemExit("Report cancelled")
-        quizzes.append(quiz_report.read_quiz(path, extract_quiz_name(path), class_name, confirm_mapping))
-
-    stem = f"{selected[0].stem} PROCESSED" if len(selected) == 1 else f"Combined {len(selected)} quizzes PROCESSED"
-    output = next_free_path(TEST_EXPORT_DIR, stem)
-    counts = quiz_report.build_report(master_records, quizzes, output, parse_completion_time)
-    print(f"Saved report: {output}")
-    print(f"Rows: {counts['data_rows']} | Rows to review: {counts['review_rows']}")
-
-    scores_path = quiz_report.write_quiz_scores(
-        master_path, quizzes, confirm_mapping, parse_completion_time, PROCESSED_DIR
-    )
-    if scores_path == master_path:
-        print(f"Wrote quiz scores to the master spreadsheet (backup in {PROCESSED_DIR}).")
-    else:
-        print("The master has in-cell photos or macros that saving would destroy, so it was not changed.")
-        print(f"Quiz scores written to: {scores_path}")
-    return output
 
 
 def export_test_data(output_path: Path | None = None) -> Path:
