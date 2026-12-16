@@ -1911,6 +1911,44 @@ for _flag in ("dev", "debug"):
         "Back",
     )
 
+# What each entry does, shown at the bottom of the web page.
+DESCRIPTIONS: dict[str, str] = {
+    "studentdetails": "Import student records from your markbook, or export them to Excel.",
+    "studentdetails.import": "Bring student records into the database.",
+    "studentdetails.import.markbook": "Read a markbook workbook (one sheet per class, with photos) into the database for the active teacher.",
+    "studentdetails.export": "Save student records to Excel, with photos.",
+    "studentdetails.export.allteachers": "Export the records of every teacher's students.",
+    "studentdetails.export.allteachers.singlesheet": "All teachers' students on one sheet.",
+    "studentdetails.export.allteachers.sheetperclass": "All teachers' students, one sheet for each class.",
+    "studentdetails.export.currentteacher": "Export only the active teacher's students.",
+    "studentdetails.export.currentteacher.singlesheet": "The active teacher's students on one sheet.",
+    "studentdetails.export.currentteacher.sheetperclass": "The active teacher's students, one sheet for each class.",
+    "studenttestdata": "Import test results, or export them to Excel.",
+    "studenttestdata.import": "Bring test results into the database. Import student details first so names can be matched.",
+    "studenttestdata.import.msforms": "Read a Microsoft Forms results export. The class is taken from the file name.",
+    "studenttestdata.import.custom": "Read test marks from a workbook laid out like the custom template.",
+    "studenttestdata.export": "Save test results to Excel.",
+    "studenttestdata.export.studentandbyquestiontestdata": "Every student's mark and answer for every question, one row for each.",
+    "studenttestdata.export.studentcollated": "One row for each student, with a total mark for each test.",
+    "init": "Optional set-up for this session.",
+    "init.teacher": "Choose the active teacher for imports and exports. Applies until the program is closed.",
+    "config": "Database upkeep and program settings.",
+    "config.db.init": "Create the database and its tables if they do not exist.",
+    "config.db.clear": "Delete ALL student records from the database, at once and without asking. Test results are kept.",
+    "config.db.checkimages": "Not working yet: it asks for a workbook but does not count its images.",
+    "config.mode.dev": "DEV mode leaves imported files where they are instead of moving them to 'processed'.",
+    "config.mode.dev.on": "Leave imported files where they are.",
+    "config.mode.dev.off": "Move imported files to the 'processed' folder.",
+    "config.mode.debug": "DEBUG mode prints extra detail while working.",
+    "config.mode.debug.on": "Show extra detail in the output.",
+    "config.mode.debug.off": "Show normal output only.",
+    "config.student.markdelete": "Mark one student's record DELETE, by number, teacher and class.",
+    "config.student.purgedeleted": "Permanently remove every record marked DELETE, after confirmation.",
+    "config.student.resetupdates": "Change the active teacher's UPDATE records back to CREATE, after confirmation.",
+    "imports.processall": "Import every waiting file (students first, then tests) without asking questions. Doubtful test names are left for you.",
+    "web.start": "Open this menu as a web page.",
+}
+
 # Until a teacher is chosen, only these entries can be selected or run.
 SELECTED_FILE: Path | None = None  # set only while run_entry runs an action for a chosen file
 

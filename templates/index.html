@@ -54,6 +54,8 @@
   .node.selected { box-shadow: 0 0 0 3px var(--focus); }
   .node.dropping { box-shadow: 0 0 0 3px var(--ok); background: color-mix(in srgb, var(--ok) 18%, var(--panel)); }
   .node:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  #desc { padding: 6px 18px; background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; min-height: 32px; }
+  #desc b { color: var(--ink); margin-right: 8px; }
   #dock { display: none; background: var(--panel); border-top: 1px solid var(--line); height: 48vh; }
   #dock:has(aside.open) { display: flex; }
   #logpane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 10px 16px; border-left: 1px solid var(--line); }
@@ -128,6 +130,7 @@
   <aside id="panel" aria-live="polite"></aside>
   <section id="logpane" aria-label="Output"><h3>Output</h3><pre id="out"></pre></section>
 </div>
+<footer id="desc"></footer>
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Workbook preview">
   <div class="card"><div class="bar"><h2 id="vtitle"></h2><a class="btn secondary" id="vdl" download>Download</a><button class="btn secondary" id="vclose">Close (Esc)</button></div>
   <div class="tabs" id="vtabs"></div><div class="grid" id="vgrid"></div><div class="note" id="vnote"></div></div>
@@ -201,6 +204,8 @@ function render() {
       const from = n.parent || n; el.style.left = (from.x ?? n.x) + 'px'; el.style.top = (from.y ?? n.y) + 'px';
       el.classList.add('entering'); canvas.appendChild(el); nodeEls.set(n.code, el);
       el.addEventListener('click', () => activate(n.code));
+      for (const on of ['mouseenter', 'focus']) el.addEventListener(on, () => describe(n.code));
+      for (const off of ['mouseleave', 'blur']) el.addEventListener(off, () => describe(selected));
       el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(n.code); } });
       el.addEventListener('dragover', e => { if (n.folder?.mode === 'upload') { e.preventDefault(); el.classList.add('dropping'); } });
       el.addEventListener('dragleave', () => el.classList.remove('dropping'));
@@ -215,6 +220,13 @@ function render() {
   canvas.style.width = (PAD * 2 + COLW * (Math.max(...visible.map(n => n.depth)) + 1)) + 'px';
   canvas.style.height = height + 'px';
   animateLinks(visible);
+  describe(selected);
+}
+
+// The bar at the bottom: the entry under the pointer or keyboard, else the selected one.
+function describe(code) {
+  const n = code && tree && byCode(tree, code);
+  $('#desc').innerHTML = n && n.description ? `<b>${esc(n.label)}</b>${esc(n.description)}` : 'Point at a menu option to see what it does.';
 }
 
 let linkRaf = 0;

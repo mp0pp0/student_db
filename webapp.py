@@ -266,6 +266,7 @@ def menu_tree() -> dict[str, Any]:
         result: dict[str, Any] = {
             "code": code,
             "label": markbook.render_label(label),
+            "description": markbook.DESCRIPTIONS.get(code, ""),
             "locked": not teacher_set and code not in markbook.PRE_TEACHER_CODES,
         }
         for flag, value in (("dev", markbook.DEV), ("debug", markbook.DEBUG)):

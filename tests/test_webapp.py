@@ -356,3 +356,16 @@ def test_mode_switches_are_on_off_children(client, monkeypatch, tmp_path):
     assert client.post("/api/run", json={"code": "config.mode.dev.on"}, headers=client.csrf).status_code == 200
     _finish(client)
     assert switches() == ("DEV mode [ON]", [("On", True), ("Off", False)])
+
+
+def test_every_menu_option_has_a_description(client):
+    codes = {code for code, _ in app.all_menu_codes()}
+    assert codes == set(app.DESCRIPTIONS)
+
+    def walk(node):
+        for child in node.get("children", []):
+            assert child["description"], child["code"]
+            walk(child)
+
+    walk(client.get("/api/menu").get_json())
+    assert 'id="desc"' in client.get("/").get_data(as_text=True)
