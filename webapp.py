@@ -268,6 +268,11 @@ def menu_tree() -> dict[str, Any]:
             "label": markbook.render_label(label),
             "locked": not teacher_set and code not in markbook.PRE_TEACHER_CODES,
         }
+        for flag, value in (("dev", markbook.DEV), ("debug", markbook.DEBUG)):
+            if code in (f"config.mode.{flag}.on", f"config.mode.{flag}.off"):
+                # a switch position: clicking it applies it; "active" marks the current one
+                result["switch"] = True
+                result["active"] = code.endswith(".on") == bool(value)
         if code in markbook.MENUS:
             result["children"] = [node(c, l) for c, l in markbook.MENUS[code][1] if c not in BROWSER_HIDDEN]
         else:

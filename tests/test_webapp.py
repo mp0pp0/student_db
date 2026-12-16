@@ -45,7 +45,7 @@ def wait_done(client, timeout=3):
 
 def test_menu_tree_mirrors_menus_and_marks_folders(client):
     tree = client.get("/api/menu").get_json()
-    assert [c["code"] for c in tree["children"]] == ["studentdetails", "studenttestdata", "init", "config"]
+    assert [c["code"] for c in tree["children"]] == ["studentdetails", "studenttestdata", "init", "config", "imports.processall"]
 
     def find(node, code):
         if node["code"] == code:
@@ -62,7 +62,7 @@ def test_entries_are_locked_until_a_teacher_is_chosen(client, monkeypatch):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
     tree = client.get("/api/menu").get_json()
     locked = {c["code"]: c["locked"] for c in tree["children"]}
-    assert locked == {"studentdetails": True, "studenttestdata": True, "init": False, "config": True}
+    assert locked == {"studentdetails": True, "studenttestdata": True, "init": False, "config": True, "imports.processall": True}
     assert client.post("/api/run", json={"code": "config.db.init"}, headers=client.csrf).status_code == 409
 
     assert client.post("/api/teacher", json={"teacher": "dfb"}, headers=client.csrf).get_json() == {"teacher": "DFB"}
@@ -336,3 +336,23 @@ def test_preview_labels_photos_placed_in_cells(client):
 
     data = client.get("/api/preview/studenttestdata.export.studentandbyquestiontestdata/photos.xlsx").get_json()
     assert data["sheets"][0]["rows"][1] == ["Ada", "[photo]"]
+
+
+def test_mode_switches_are_on_off_children(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(app, "CONFIG", {})
+    monkeypatch.setattr(app, "DEV", False)
+
+    def find(node, code):
+        if node["code"] == code:
+            return node
+        return next((r for c in node.get("children", []) if (r := find(c, code))), None)
+
+    def switches():
+        node = find(client.get("/api/menu").get_json(), "config.mode.dev")
+        return node["label"], [(c["label"], c["active"]) for c in node["children"]]
+
+    assert switches() == ("DEV mode [OFF]", [("On", False), ("Off", True)])
+    assert client.post("/api/run", json={"code": "config.mode.dev.on"}, headers=client.csrf).status_code == 200
+    _finish(client)
+    assert switches() == ("DEV mode [ON]", [("On", True), ("Off", False)])

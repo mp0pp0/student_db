@@ -33,7 +33,6 @@ def isolated_app(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", None)  # isolate from config's active_teacher
     monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", markbook_dir)
     monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", msforms_dir)
-    monkeypatch.setattr(app, "PROCESSED_DIR", processed_dir)
     monkeypatch.setattr(app, "TEST_EXPORT_DIR", tmp_path / "test_export")
     monkeypatch.setattr(app, "COLLATED_EXPORT_DIR", tmp_path / "collated")
     monkeypatch.setattr(app, "CUSTOM_IMPORT_DIR", import_dir / "custom")
@@ -332,12 +331,16 @@ def test_mark_student_delete_via_database_flow(isolated_app):
 def test_config_toggle_and_save(isolated_app, monkeypatch, tmp_path):
     monkeypatch.setattr(app, "CONFIG_PATH", tmp_path / "config.json")
     monkeypatch.setattr(app, "CONFIG", {"DEV": False, "DEBUG": False})
-    monkeypatch.setattr("builtins.input", lambda prompt: "on")
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
+    monkeypatch.setattr(app, "DEV", False)
+    monkeypatch.setattr(app, "DEBUG", False)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("On/Off must not ask anything"))
 
-    app.set_config_flag("DEV")
-
-    saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-    assert saved["DEV"] is True
+    for flag in ("DEV", "DEBUG"):
+        for state, value in (("on", True), ("off", False)):
+            app.run_entry(f"config.mode.{flag.lower()}.{state}")
+            saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+            assert saved[flag] is value and getattr(app, flag) is value
 
 
 def test_main_menu_shows_tree_with_codes(isolated_app, monkeypatch, capsys):
@@ -872,3 +875,54 @@ def test_export_by_class_only_includes_the_current_teachers_classes(isolated_app
 
     assert exported() == {("10A", "123")}
     assert exported(all_teachers=True) == {("10A", "123"), ("10A", "789"), ("10B", "456")}
+
+
+def test_process_all_imports_moves_done_files_and_asks_nothing(isolated_app, monkeypatch, tmp_path, capsys):
+    markbook, msforms, custom = (tmp_path / name for name in ("mb", "forms", "cust"))
+    for folder in (markbook, msforms, custom):
+        folder.mkdir()
+    monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", markbook)
+    monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", msforms)
+    monkeypatch.setattr(app, "CUSTOM_IMPORT_DIR", custom)
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    monkeypatch.setattr(app, "DEV", False)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(f"asked: {prompt}"))
+
+    def save(path, rows, title="Sheet"):
+        workbook = Workbook()
+        workbook.active.title = title
+        for row in rows:
+            workbook.active.append(row)
+        workbook.save(path)
+
+    save(markbook / "students.xlsx", [["SchoolID", "Forename", "Surname"], ["1", "Ada", "Lovelace"], ["2", "Alan", "Turing"]], "9B3_Co1_b")
+    headings = ["Name", "Total points", "Completion time", "Q1", "Points - Q1"]
+    save(msforms / "Loops (9B3_Co1_b).xlsx", [headings, ["Ada Lovelace", 1, "2026-12-02 10:00", "a", 1]])
+    save(msforms / "Lists (9B3_Co1_b).xlsx", [headings, ["Allan Turin", 1, "2026-12-02 10:00", "a", 1]])
+    (custom / "broken.xlsx").write_bytes(b"not a workbook")
+    (custom / "custom_test_template.xlsx").write_bytes(b"not a workbook")
+
+    app.run_entry("imports.processall")
+
+    assert (markbook / "processed" / "students.xlsx").is_file()
+    assert (msforms / "processed" / "Loops (9B3_Co1_b).xlsx").is_file()
+    assert (msforms / "Lists (9B3_Co1_b).xlsx").is_file()  # a doubtful name waits for a person
+    assert (custom / "broken.xlsx").is_file() and (custom / "custom_test_template.xlsx").is_file()
+    output = capsys.readouterr().out
+    assert "Needs confirmation" in output and "Could not process broken.xlsx" in output
+    assert "custom_test_template" not in output
+    assert app.AUTO_MODE is False
+
+
+def test_move_to_processed_never_overwrites_and_respects_dev(monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "DEV", False)
+    for content in (b"one", b"two"):
+        (tmp_path / "a.xlsx").write_bytes(content)
+        app.move_to_processed(tmp_path / "a.xlsx")
+    assert (tmp_path / "processed" / "a.xlsx").read_bytes() == b"one"
+    assert (tmp_path / "processed" / "a_1.xlsx").read_bytes() == b"two"
+
+    monkeypatch.setattr(app, "DEV", True)
+    (tmp_path / "b.xlsx").write_bytes(b"x")
+    app.move_to_processed(tmp_path / "b.xlsx")
+    assert (tmp_path / "b.xlsx").is_file()

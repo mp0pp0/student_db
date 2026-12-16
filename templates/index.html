@@ -185,6 +185,7 @@ function tagFor(n) {
   if (n.children) return expanded.has(n.code) ? '◂' : '▸ ' + n.children.length;
   if (n.folder?.mode === 'upload') return '⇪ drop';
   if (n.folder?.mode === 'download') return '⇩';
+  if (n.switch) return n.active ? '●' : '○';
   return '▶';
 }
 
@@ -245,6 +246,7 @@ function activate(code) {
     render(); return;
   }
   selected = code; render(); openPanel(n);
+  if (n.switch && !n.active) runEntry(code);
 }
 function collapse(n) { expanded.delete(n.code); (n.children || []).forEach(collapse); }
 

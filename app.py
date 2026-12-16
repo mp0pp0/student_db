@@ -108,7 +108,8 @@ STUDENT_EXPORT_DIRS = {
     "currentteacher.sheetperclass": STUDENT_DETAILS_DIR / "Export" / "CurrentTeacher" / "SheetPerClass",
 }
 # Markbook workbooks that have been imported.
-PROCESSED_DIR = configured_path("processed_folder", "Processed")
+PROCESSED_SUBFOLDER = "processed"  # created inside an import folder once a file there has been imported
+AUTO_MODE = False  # True while "process all imports" runs: nothing is asked
 REQUIRED_DB_COLUMNS = {
     "id",
     "school_id",
@@ -743,6 +744,8 @@ def import_custom_test(
     print(f"Imported marks: {result['imported_marks']}")
     if result["skipped"]:
         print(f"Skipped (no matching student): {', '.join(result['skipped'])}")
+    if result["imported_students"] and Path(custom_path).parent == CUSTOM_IMPORT_DIR:
+        move_to_processed(Path(custom_path))
     return result
 
 
@@ -822,16 +825,74 @@ def import_selected_workbooks() -> None:
             return
 
     try:
-        import_workbook(file_path, teacher_name)
-        if DEV:
-            print(f"WARNING: DEV mode is enabled. Import file was not moved: {file_path}")
-        else:
-            PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-            target_path = PROCESSED_DIR / file_path.name
-            shutil.move(str(file_path), str(target_path))
-            print(f"Moved to processed: {target_path}")
+        import_markbook_file(file_path, teacher_name)
     except Exception as exc:
         print(f"Could not process {file_path.name}: {exc}")
+
+
+def import_markbook_file(file_path: Path, teacher_name: str | None = None) -> None:
+    import_workbook(file_path, teacher_name or ACTIVE_TEACHER)
+    move_to_processed(file_path)
+
+
+def move_to_processed(file_path: Path) -> None:
+    """Move an imported file into the processed subfolder beside it (not in DEV mode)."""
+    if DEV:
+        print(f"WARNING: DEV mode is enabled. Import file was not moved: {file_path}")
+        return
+    folder = file_path.parent / PROCESSED_SUBFOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / file_path.name
+    counter = 1
+    while target.exists():  # never overwrite an earlier import
+        target = folder / f"{file_path.stem}_{counter}{file_path.suffix}"
+        counter += 1
+    shutil.move(str(file_path), str(target))
+    print(f"Moved to processed: {target}")
+
+
+def pending_files(folder: Path, extensions: set[str]) -> list[Path]:
+    """Files waiting in an import folder, oldest first. Templates and Excel lock files are not imports."""
+    if not folder.is_dir():
+        return []
+    found = [
+        path for path in folder.iterdir()
+        if path.is_file() and path.suffix.lower() in extensions
+        and not path.name.startswith("~$") and "template" not in path.name.lower()
+    ]
+    return sorted(found, key=lambda path: (path.stat().st_mtime, path.name.lower()))
+
+
+def process_all_imports() -> None:
+    """Import every waiting file without asking anything. Students first, so tests can match them."""
+    global AUTO_MODE
+    imports = [
+        ("Student details (markbook)", MARKBOOK_IMPORT_DIR, {".xlsx", ".xlsm"}, import_markbook_file),
+        ("Test data (MS Forms)", MSFORMS_IMPORT_DIR, {".xlsx"}, import_msforms_test),
+        ("Test data (custom)", CUSTOM_IMPORT_DIR, {".xlsx"}, import_custom_test),
+    ]
+    imported, failed = 0, []
+    AUTO_MODE = True
+    try:
+        for title, folder, extensions, importer in imports:
+            for path in pending_files(folder, extensions):
+                print(f"\n== {title}: {path.name}")
+                try:
+                    importer(path)
+                    imported += 1
+                except (Exception, SystemExit) as exc:
+                    if isinstance(exc, EOFError):
+                        raise
+                    failed.append(path.name)
+                    print(f"Could not process {path.name}: {exc}")
+    finally:
+        AUTO_MODE = False
+    if not imported and not failed:
+        print("No files waiting to be imported.")
+        return
+    print(f"\nImported {imported} file(s); {len(failed)} failed and were left in place.")
+    for name in failed:
+        print(f"  - {name}")
 
 
 def print_change_preview(result: dict[str, Any]) -> None:
@@ -846,14 +907,8 @@ def save_config() -> None:
         config_file.write("\n")
 
 
-def set_config_flag(name: str) -> None:
+def set_config_flag(name: str, value: bool) -> None:
     global DEV, DEBUG
-    current = CONFIG.get(name, False)
-    choice = input(f"Turn {name} on or off? [{'on' if current else 'off'}]: ").strip().lower()
-    value = choice in {"on", "true", "1", "y", "yes"}
-    if choice not in {"on", "true", "1", "y", "yes", "off", "false", "0", "n", "no"}:
-        print("Toggle cancelled.")
-        return
     CONFIG[name] = value
     save_config()
     if name == "DEV":
@@ -1159,6 +1214,8 @@ def heading_indexes(headings: list[str]) -> dict[str, int]:
 
 
 def ask_mapping(required: str, headings: list[str]) -> int:
+    if AUTO_MODE:
+        raise ValueError(f"Column '{required}' not found; import this file on its own to choose it.")
     print(f"Required heading '{required}' is missing.")
     for index, heading in enumerate(headings, start=1):
         print(f"{index}. {heading}")
@@ -1227,6 +1284,10 @@ def extract_classname(filename: str | Path) -> str | None:
 
 def confirm_quiz_classname(path: Path) -> str | None:
     extracted = extract_classname(path)
+    if AUTO_MODE:
+        if not extracted:
+            raise ValueError("No class name in the file name; import this file on its own to enter one.")
+        return extracted
     if not extracted:
         choice = input("No class could be extracted. Enter a class name, or q to cancel: ").strip()
         if not choice or choice.lower() == "q":
@@ -1602,6 +1663,7 @@ def import_msforms_test(
     resolved: list[tuple[dict[str, Any], str | None]] = []
     unmatched: list[str] = []
     auto_linked: list[str] = []
+    needs_confirmation = False
     linked: dict[str, str] = {}  # repeat submissions under the same name follow the first
     for response, school_id in matched:
         name_value = response.get(name_heading)
@@ -1613,7 +1675,10 @@ def import_msforms_test(
                 auto_linked.append(f"{name_value} -> {record['Forename']} {record['Surname']} ({record['school_id']})")
             else:
                 suggestion = suggest_forms_match(name_value, filtered_master, exclude=taken)
-                if suggestion and confirm_fuzzy_match(name_value, suggestion):
+                if suggestion and AUTO_MODE:
+                    needs_confirmation = True
+                    print(f"Needs confirmation: '{name_value}' may be {suggestion['Forename']} {suggestion['Surname']}")
+                elif suggestion and confirm_fuzzy_match(name_value, suggestion):
                     record = suggestion
             if record:
                 school_id = school_id_text(record["school_id"])
@@ -1727,6 +1792,10 @@ def import_msforms_test(
         print(f"WARNING: {len(unmatched)} response(s) not matched to a student in {class_name} and NOT imported:")
         for name in unmatched:
             print(f"  - {name}")
+    if needs_confirmation:
+        print("File left in place: import it from MS Forms to confirm the names above.")
+    elif selected_by_student and forms_path.parent == MSFORMS_IMPORT_DIR:
+        move_to_processed(forms_path)
     return result
 
 
@@ -1754,6 +1823,7 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
             ("studenttestdata", "Student Test Data"),
             ("init", "Init"),
             ("config", "Config"),
+            ("imports.processall", "Process all imports"),
             ("web.start", "Start web interface"),
         ],
         "Exit",
@@ -1834,6 +1904,13 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     ),
 }
 
+for _flag in ("dev", "debug"):
+    MENUS[f"config.mode.{_flag}"] = (
+        f"Config > {_flag.upper()} mode",
+        [(f"config.mode.{_flag}.on", "On"), (f"config.mode.{_flag}.off", "Off")],
+        "Back",
+    )
+
 # Until a teacher is chosen, only these entries can be selected or run.
 SELECTED_FILE: Path | None = None  # set only while run_entry runs an action for a chosen file
 
@@ -1844,6 +1921,7 @@ PRE_TEACHER_CODES = {"init", "init.teacher", "web.start"}  # the web UI can set 
 ACTIONS: dict[str, str] = {
     "init.teacher": "select_teacher",
     "web.start": "start_web_interface",
+    "imports.processall": "process_all_imports",
     "studentdetails.import.markbook": "import_selected_workbooks",
     "studentdetails.export.allteachers.singlesheet": "action_export_all_rows",
     "studentdetails.export.allteachers.sheetperclass": "action_export_all_classes",
@@ -1856,8 +1934,10 @@ ACTIONS: dict[str, str] = {
     "config.db.init": "action_init_database",
     "config.db.clear": "clear_database",
     "config.db.checkimages": "action_check_images",
-    "config.mode.dev": "action_toggle_dev",
-    "config.mode.debug": "action_toggle_debug",
+    "config.mode.dev.on": "action_dev_on",
+    "config.mode.dev.off": "action_dev_off",
+    "config.mode.debug.on": "action_debug_on",
+    "config.mode.debug.off": "action_debug_off",
     "config.student.markdelete": "action_mark_student_delete",
     "config.student.purgedeleted": "action_purge_deleted",
     "config.student.resetupdates": "action_reset_updates",
@@ -1924,12 +2004,20 @@ def action_check_images() -> None:
     connection.close()
 
 
-def action_toggle_dev() -> None:
-    set_config_flag("DEV")
+def action_dev_on() -> None:
+    set_config_flag("DEV", True)
 
 
-def action_toggle_debug() -> None:
-    set_config_flag("DEBUG")
+def action_dev_off() -> None:
+    set_config_flag("DEV", False)
+
+
+def action_debug_on() -> None:
+    set_config_flag("DEBUG", True)
+
+
+def action_debug_off() -> None:
+    set_config_flag("DEBUG", False)
 
 
 def action_mark_student_delete() -> None:

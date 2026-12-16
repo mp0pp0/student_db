@@ -1,5 +1,5 @@
 {
-  "DEV": true,
+  "DEV": false,
   "DEBUG": false,
   "database": "db/markbook.db",
   "default_import_file": "MarkbookIN.xlsx",
@@ -11,6 +11,5 @@
     "MZP"
   ],
   "active_teacher": "MZP",
-  "markbook_database": "db/markbook.db",
-  "processed_folder": "Processed"
+  "markbook_database": "db/markbook.db"
 }
