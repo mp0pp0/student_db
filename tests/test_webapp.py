@@ -15,6 +15,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", tmp_path / "msforms")
     monkeypatch.setattr(app, "CUSTOM_IMPORT_DIR", tmp_path / "custom")
     monkeypatch.setattr(app, "TEST_EXPORT_DIR", tmp_path / "test_export")
+    monkeypatch.setattr(app, "COLLATED_EXPORT_DIR", tmp_path / "collated")
     monkeypatch.setattr(app, "APP_DIR", tmp_path)
     web = webapp.create_app()
     web.config["TESTING"] = True
@@ -53,7 +54,7 @@ def test_menu_tree_mirrors_menus_and_marks_folders(client):
 
     assert find(tree, "studentdetails.export.currentteacher")["label"] == "Current Teacher (MZP)"
     assert find(tree, "studenttestdata.import.msforms")["folder"]["mode"] == "upload"
-    assert find(tree, "studenttestdata.export.studentandtestdata")["folder"]["mode"] == "download"
+    assert find(tree, "studenttestdata.export.studentandbyquestiontestdata")["folder"]["mode"] == "download"
     assert find(tree, "config.mode.dev")["label"].startswith("DEV mode [")
 
 
@@ -161,7 +162,7 @@ def test_upload_rejects_bad_names_types_and_content(client, tmp_path):
 
 
 def test_download_only_entries_refuse_uploads_and_serve_files(client, tmp_path):
-    code = "studenttestdata.export.studentandtestdata"
+    code = "studenttestdata.export.studentandbyquestiontestdata"
     assert client.post(f"/api/files/{code}", data={"files": [(io.BytesIO(XLSX), "a.xlsx")]}, headers=client.csrf,
                        content_type="multipart/form-data").status_code == 404
     (tmp_path / "test_export").mkdir()
@@ -227,7 +228,7 @@ def test_preview_returns_every_sheet_with_dates_and_blanks(client, tmp_path):
     folder.mkdir()
     make_workbook(folder / "out.xlsx", [[["Name", "Mark", "When"], ["Ada", 7, datetime(2026, 12, 5, 10)], [None, 1.5, None]], [["x"]]])
 
-    data = client.get("/api/preview/studenttestdata.export.studentandtestdata/out.xlsx").get_json()
+    data = client.get("/api/preview/studenttestdata.export.studentandbyquestiontestdata/out.xlsx").get_json()
 
     assert data["name"] == "out.xlsx"
     assert [s["name"] for s in data["sheets"]] == ["First", "Sheet2"]
@@ -241,13 +242,13 @@ def test_preview_truncates_large_sheets(client, tmp_path, monkeypatch):
     (tmp_path / "test_export").mkdir()
     make_workbook(tmp_path / "test_export" / "big.xlsx", [[[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]])
 
-    sheet = client.get("/api/preview/studenttestdata.export.studentandtestdata/big.xlsx").get_json()["sheets"][0]
+    sheet = client.get("/api/preview/studenttestdata.export.studentandbyquestiontestdata/big.xlsx").get_json()["sheets"][0]
 
     assert sheet["rows"] == [[1, 2], [4, 5], [7, 8]] and sheet["truncated"] is True
 
 
 def test_preview_refuses_other_files_traversal_and_corrupt_workbooks(client, tmp_path):
-    base = "/api/preview/studenttestdata.export.studentandtestdata/"
+    base = "/api/preview/studenttestdata.export.studentandbyquestiontestdata/"
     (tmp_path / "test_export").mkdir()
     (tmp_path / "test_export" / "notes.txt").write_text("hi")
     (tmp_path / "test_export" / "bad.xlsx").write_bytes(b"PK\x03\x04 not really")
@@ -266,3 +267,72 @@ def test_tom_select_is_vendored_and_used(client):
     assert "new TomSelect(" in page
     for path in ("tom-select.complete.min.js", "tom-select.default.min.css", "LICENSE"):
         assert client.get(f"/static/vendor/tom-select/{path}").status_code == 200
+
+
+def _finish(client):
+    router = client.application.extensions["router"]
+    router.job.thread.join(timeout=10)
+    return client.get("/api/job").get_json()
+
+
+def test_run_imports_the_selected_file_without_asking_for_a_number(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(app, "import_workbook", lambda path, teacher, **kw: seen.append(path))
+    monkeypatch.setattr(app, "DEV", True)
+    folder = app.MARKBOOK_IMPORT_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "a.xlsx").write_bytes(b"PK")
+    (folder / "b.xlsx").write_bytes(b"PK")
+    code = "studentdetails.import.markbook"
+
+    assert client.post("/api/run", json={"code": code}, headers=client.csrf).status_code == 400
+    for bad in ("missing.xlsx", "../a.xlsx"):
+        assert client.post("/api/run", json={"code": code, "file": bad}, headers=client.csrf).status_code in (400, 404)
+
+    assert client.post("/api/run", json={"code": code, "file": "b.xlsx"}, headers=client.csrf).status_code == 200
+    for _ in range(100):
+        job = client.get("/api/job").get_json()
+        if job["prompt"]:
+            break
+        time.sleep(0.02)
+    assert "Preview" in job["prompt"]  # straight to the next question, no file number
+    client.post("/api/job/answer", json={"text": "n"}, headers=client.csrf)
+    job = _finish(client)
+    assert seen == [folder / "b.xlsx"]
+    assert job["file"] == "b.xlsx" and "Select file number" not in job["output"]
+    assert app.SELECTED_FILE is None
+
+
+@pytest.mark.parametrize("name,expected", [("old.xlsx", "old.xlsx"), ("fresh", "fresh.xlsx")])
+def test_run_exports_to_the_selected_or_new_file(client, monkeypatch, name, expected):
+    seen = []
+    monkeypatch.setattr(app, "export_test_data", lambda path: seen.append(path))
+    code = "studenttestdata.export.studentandbyquestiontestdata"
+    assert client.post("/api/run", json={"code": code, "file": name}, headers=client.csrf).status_code == 200
+    job = _finish(client)
+    assert seen == [app.TEST_EXPORT_DIR / expected]
+    assert "Target filename" not in job["output"]
+
+
+def test_export_target_must_be_a_plain_xlsx_name(client):
+    code = "studenttestdata.export.studentandbyquestiontestdata"
+    for bad in ("../x.xlsx", "x.csv", ".hidden.xlsx"):
+        assert client.post("/api/run", json={"code": code, "file": bad}, headers=client.csrf).status_code == 400
+
+
+def test_preview_labels_photos_placed_in_cells(client):
+    import xlsxwriter
+    from PIL import Image
+
+    picture = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(picture, format="PNG")
+    app.TEST_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    book = xlsxwriter.Workbook(app.TEST_EXPORT_DIR / "photos.xlsx")
+    sheet = book.add_worksheet()
+    sheet.write_row(0, 0, ["Name", "Photo"])
+    sheet.write(1, 0, "Ada")
+    sheet.embed_image(1, 1, "p.png", {"image_data": picture})
+    book.close()
+
+    data = client.get("/api/preview/studenttestdata.export.studentandbyquestiontestdata/photos.xlsx").get_json()
+    assert data["sheets"][0]["rows"][1] == ["Ada", "[photo]"]

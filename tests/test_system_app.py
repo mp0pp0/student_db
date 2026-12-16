@@ -35,6 +35,7 @@ def isolated_app(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", msforms_dir)
     monkeypatch.setattr(app, "PROCESSED_DIR", processed_dir)
     monkeypatch.setattr(app, "TEST_EXPORT_DIR", tmp_path / "test_export")
+    monkeypatch.setattr(app, "COLLATED_EXPORT_DIR", tmp_path / "collated")
     monkeypatch.setattr(app, "CUSTOM_IMPORT_DIR", import_dir / "custom")
     monkeypatch.setattr(
         app, "STUDENT_EXPORT_DIRS", {key: tmp_path / "student_export" / key for key in app.STUDENT_EXPORT_DIRS}
@@ -796,3 +797,78 @@ def test_export_filename_is_entered_and_bare_name_goes_to_export_folder(isolated
     app.action_export_test_data()
     assert prompts and "Target filename" in prompts[0]
     assert seen["path"] == folder / "my_results.xlsx"
+
+
+def _photos_in_cells(path):
+    """{(sheet name, cell reference): image bytes} for pictures drawn inside one cell."""
+    photos = {}
+    for sheet in load_workbook(path).worksheets:
+        for image in sheet._images:
+            start, end = image.anchor._from, image.anchor.to
+            assert (start.row, start.col) == (end.row, end.col), "picture spills out of its cell"
+            photos[sheet.title, sheet.cell(start.row + 1, start.col + 1).coordinate] = image._data()
+    return photos
+
+
+@pytest.mark.parametrize("all_teachers", [False, True])
+def test_exports_place_each_students_photo_in_their_photo_cell(isolated_app, all_teachers):
+    pictures = {}
+    for school_id, colour in (("123", "red"), ("456", "blue"), ("789", "green")):
+        buffer = io.BytesIO()
+        PILImage.new("RGB", (4, 4), colour).save(buffer, format="PNG")
+        pictures[school_id] = buffer.getvalue()
+    connection = sqlite3.connect(isolated_app["db"])
+    for row, (school_id, classname) in enumerate((("123", "10A"), ("456", "10A"), ("789", "10B")), start=2):
+        connection.execute(
+            "INSERT INTO markbook_rows "
+            "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, image_data, image_mime_type, image_filename, image_sha256, imported_at) "
+            "VALUES (?, ?, 'DFB', '2026-12-02', 'CREATE', 'test.xlsx', ?, ?, '{}', ?, 'image/png', ?, ?, '2026-12-02T00:00:00Z')",
+            (school_id, classname, classname, row, pictures[school_id], f"{school_id}.png", school_id),
+        )
+    connection.commit()
+    connection.close()
+
+    folder = isolated_app["export"].parent
+    for export, name in ((app.export_all_rows, "single.xlsx"), (app.export_by_class, "classes.xlsx")):
+        path = folder / name
+        export(path, teacher_name="DFB", all_teachers=all_teachers)
+        photos = _photos_in_cells(path)
+        found = {}
+        for sheet in load_workbook(path).worksheets:
+            headers = [cell.value for cell in sheet[1]]
+            id_column, photo_column = headers.index("school_id"), headers.index("Photo")
+            for row in sheet.iter_rows(min_row=2):
+                found[str(row[id_column].value)] = photos[sheet.title, row[photo_column].coordinate]
+        assert found == pictures, name
+        assert len(photos) == 3, name
+
+        # and the program can read its own export's photos back in
+        sheet = load_workbook(path).worksheets[0]
+        read_back = app.images_by_starting_row(sheet)
+        first_id = str(sheet.cell(2, [cell.value for cell in sheet[1]].index("school_id") + 1).value)
+        assert read_back[2][0]["data"] == pictures[first_id], name
+
+
+def test_export_by_class_only_includes_the_current_teachers_classes(isolated_app, monkeypatch):
+    connection = sqlite3.connect(isolated_app["db"])
+    connection.executemany(
+        "INSERT INTO markbook_rows "
+        "(school_id, classname, teachers_name, record_date, status, source_workbook, source_sheet, source_row, row_data_json, imported_at) "
+        "VALUES (?, ?, ?, '2026-12-02', 'CREATE', 'test.xlsx', ?, ?, '{}', '2026-12-02T00:00:00Z')",
+        [("123", "10A", "DFB", "10A", 2), ("456", "10B", "MZP", "10B", 2), ("789", "10A", "MZP", "10A", 3)],
+    )
+    connection.commit()
+    connection.close()
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+
+    def exported(**options):
+        path = isolated_app["export"].parent / "classes.xlsx"
+        app.export_by_class(path, **options)
+        found = set()
+        for sheet in load_workbook(path).worksheets:
+            column = [cell.value for cell in sheet[1]].index("school_id")
+            found |= {(sheet.title, str(row[column])) for row in sheet.iter_rows(min_row=2, values_only=True)}
+        return found
+
+    assert exported() == {("10A", "123")}
+    assert exported(all_teachers=True) == {("10A", "123"), ("10A", "789"), ("10B", "456")}

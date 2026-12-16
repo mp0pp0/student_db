@@ -54,15 +54,17 @@
   .node.selected { box-shadow: 0 0 0 3px var(--focus); }
   .node.dropping { box-shadow: 0 0 0 3px var(--ok); background: color-mix(in srgb, var(--ok) 18%, var(--panel)); }
   .node:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-  #dock { display: none; background: var(--panel); border-top: 1px solid var(--line); max-height: 45vh; overflow: auto; }
-  #dock:has(.open) { display: flex; flex-wrap: wrap; }
-  aside { flex: 1 1 420px; min-width: 0; background: var(--panel); display: none; flex-direction: column; }
+  #dock { display: none; background: var(--panel); border-top: 1px solid var(--line); height: 48vh; }
+  #dock:has(aside.open) { display: flex; }
+  #logpane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 10px 16px; border-left: 1px solid var(--line); }
+  @media (max-width: 800px) { #dock { flex-direction: column; } #logpane { border-left: 0; border-top: 1px solid var(--line); } }
+  aside { flex: 1 1 0; min-width: 0; min-height: 0; overflow: auto; background: var(--panel); display: none; flex-direction: column; }
   aside.open { display: flex; }
   aside .head { padding: 14px 16px 8px; border-bottom: 1px solid var(--line); }
   aside .crumb { color: var(--muted); font-size: 12px; }
   aside h2 { margin: 2px 0 4px; font-size: 17px; }
   aside code { font-size: 12px; background: var(--bg); padding: 2px 6px; border-radius: 4px; }
-  aside .body { padding: 12px 16px; overflow: auto; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+  aside .body { padding: 10px 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
   .btn { background: var(--focus); color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
   @media (prefers-color-scheme: dark) { .btn { color: #0b1020; } }
   .btn.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 500; }
@@ -72,7 +74,7 @@
   .drop.over { border-color: var(--ok); color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
   h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
   .empty { color: var(--muted); font-size: 13px; }
-  pre#out { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-height: 90px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.45 ui-monospace, monospace; }
+  pre#out { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; flex: 1; min-height: 0; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.45 ui-monospace, monospace; }
   .prompt { display: none; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--focus); border-radius: 8px; }
   .prompt.show { display: flex; }
   .prompt .q { font-weight: 600; white-space: pre-wrap; }
@@ -81,13 +83,10 @@
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 80vw; }
   #toast.show { opacity: 1; }
   #toast.err { background: var(--err); color: #fff; }
-  .runbar { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
-  #filebar { display: none; flex: 1 1 420px; min-width: 0; background: var(--panel); border-left: 1px solid var(--line); padding: 10px 18px 14px; }
-  #filebar.open { display: block; }
-  #filebar .fz { display: flex; gap: 16px; align-items: stretch; flex-wrap: wrap; }
-  #filebar .drop { flex: 1 1 260px; display: flex; align-items: center; justify-content: center; padding: 12px; }
-  #filebar .filepick { flex: 2 1 320px; }
-  .filepick .row { margin-top: 8px; flex-wrap: wrap; }
+  .runbar { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .newfile { margin-top: 8px; }
+  .newfile input { flex: 1; min-width: 0; }
+  aside .drop { padding: 12px; margin-bottom: 8px; }
   .btn.small { padding: 4px 10px; font-size: 13px; }
   .ts-wrapper { font-size: 13px; }
   .ts-control, .ts-dropdown, .ts-control input { background: var(--panel); color: var(--ink); border-color: var(--line); }
@@ -117,6 +116,7 @@
 <header>
   <h1>Markbook</h1>
   <span class="spacer"></span>
+  <button id="goto" class="btn" hidden></button>
   <span id="devflag" class="flag">DEV</span>
   <span id="debugflag" class="flag">DEBUG</span>
   <label class="teacher">Active teacher <select id="teacher"></select></label>
@@ -126,7 +126,7 @@
 </main>
 <div id="dock">
   <aside id="panel" aria-live="polite"></aside>
-  <section id="filebar" aria-label="Files"></section>
+  <section id="logpane" aria-label="Output"><h3>Output</h3><pre id="out"></pre></section>
 </div>
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Workbook preview">
   <div class="card"><div class="bar"><h2 id="vtitle"></h2><a class="btn secondary" id="vdl" download>Download</a><button class="btn secondary" id="vclose">Close (Esc)</button></div>
@@ -249,28 +249,27 @@ function activate(code) {
 function collapse(n) { expanded.delete(n.code); (n.children || []).forEach(collapse); }
 
 // ---- panel --------------------------------------------------------------
-async function openPanel(n) {
+async function openPanel(n, select) {
   const panel = $('#panel'); panel.className = 'open';
   const crumb = pathOf(n).slice(0, -1).map(esc).join(' › ');
   const isInit = n.code === 'init.teacher';
+  const mode = n.folder?.mode;
   panel.innerHTML = `
     <div class="head"><div class="crumb">${crumb}</div><h2>${esc(n.label)}</h2><code>${esc(n.code)}</code></div>
     <div class="body">
-      ${isInit ? `<section><h3>Set active teacher</h3><div class="teachers" id="teachers"></div></section>` : ``}
-      ${isInit ? '' : `<section><h3>Output</h3>
-        <div class="prompt" id="prompt"><div class="q" id="q"></div><div class="row"><input type="text" id="answer" autocomplete="off"><button class="btn" id="send">Send</button></div></div>
-        <pre id="out"></pre></section>
+      ${isInit ? `<section><h3>Set active teacher</h3><div class="teachers" id="teachers"></div></section>` : ''}
+      ${n.folder ? `<section><h3>${mode === 'upload' ? 'File to import' : 'File to export to'} <span class="empty">· ${esc(n.folder.path)}</span></h3>
+        ${mode === 'upload' ? `<div class="drop" id="drop" tabindex="0">Drop Excel files here, or click to choose<input id="pick" type="file" multiple hidden accept=".xlsx,.xlsm"></div>` : ''}
+        <div class="filepick"><select id="files"></select></div>
+        ${mode === 'download' ? `<div class="row newfile"><input type="text" id="newname" placeholder="New file name" aria-label="New file name" autocomplete="off"><button class="btn secondary" id="newfile">New file</button></div>` : ''}
+      </section>` : ''}
+      ${isInit ? '' : `<div class="prompt" id="prompt"><div class="q" id="q"></div><div class="row"><input type="text" id="answer" autocomplete="off"><button class="btn" id="send">Send</button></div></div>
       <div class="row runbar"><button class="btn" id="run">Run</button><button class="btn secondary" id="cancel" disabled>Cancel</button>
         ${n.folder ? '<button class="btn secondary" id="fopen" disabled>Open selected</button>' : ''}
         <span class="empty" id="runstate"></span></div>`}
     </div>`;
-  const bar = $('#filebar');
-  bar.className = n.folder ? 'open' : '';
-  bar.innerHTML = n.folder ? `<h3>${n.folder.mode === 'upload' ? 'Files waiting for import' : 'Output files'} <span class="empty">· ${esc(n.folder.path)}</span></h3>
-    <div class="fz">
-      ${n.folder.mode === 'upload' ? `<div class="drop" id="drop" tabindex="0">Drop Excel files here, or click to choose<input id="pick" type="file" multiple hidden accept=".xlsx,.xlsm"></div>` : ''}
-      <div class="filepick"><select id="files"></select></div>
-    </div>` : '';
+  if (fileSel) { try { fileSel.destroy(); } catch (_) {} fileSel = null; }
+  $('#out').textContent = job.code === n.code ? job.text || '' : '';
   if (isInit) {
     $('#teachers').innerHTML = state.teachers.map(t =>
       `<button class="btn ${t === state.teacher ? '' : 'secondary'}" data-t="${esc(t)}">${esc(t)}</button>`).join('');
@@ -280,7 +279,6 @@ async function openPanel(n) {
     $('#cancel').onclick = () => api('/api/job/cancel', {method: 'POST', json: {}});
     $('#send').onclick = sendAnswer;
     $('#answer').onkeydown = e => { if (e.key === 'Enter') sendAnswer(); };
-    if (job.code === n.code) { $('#out').textContent = job.text || ''; }
     syncJobUI();
   }
   if (n.folder?.mode === 'upload') {
@@ -292,7 +290,11 @@ async function openPanel(n) {
     drop.ondragleave = () => drop.classList.remove('over');
     drop.ondrop = e => { e.preventDefault(); e.stopPropagation(); drop.classList.remove('over'); upload(n.code, e.dataTransfer.files); };
   }
-  fileSel_keep = '';
+  if (mode === 'download') {
+    $('#newfile').onclick = () => addNewFile(n);
+    $('#newname').onkeydown = e => { if (e.key === 'Enter') addNewFile(n); };
+  }
+  fileSel_keep = select || (job.running && job.code === n.code ? job.file || '' : '');
   if (n.folder) refreshFiles(n);
 }
 
@@ -303,14 +305,16 @@ async function refreshFiles(n, select) {
     const d = await api('/api/files/' + encodeURIComponent(n.code));
     if (fileSel) { try { fileSel.destroy(); } catch (_) {} fileSel = null; }
     const want = select || fileSel_keep;
-    const empty = d.mode === 'upload' ? 'No files yet.' : 'Nothing exported yet.';
+    const empty = d.mode === 'upload' ? 'No files yet.' : 'No files yet: name a new one below.';
+    // an export target that has not been written yet is not in the folder listing
+    if (want && d.mode === 'download' && !d.files.some(f => f.name === want)) d.files.unshift({name: want, isNew: true});
     fileSel = new TomSelect(el, {
       options: d.files, valueField: 'name', labelField: 'name', searchField: ['name'],
       items: d.files.some(f => f.name === want) ? [want] : [],
       maxItems: 1, create: false, dropdownParent: 'body',
       placeholder: d.files.length ? 'Search and select a file…' : empty,
       render: {
-        option: (f, e) => `<div><span class="sz">${fmtSize(f.size)}</span>${e(f.name)}</div>`,
+        option: (f, e) => `<div><span class="sz">${f.isNew ? 'new' : fmtSize(f.size)}</span>${e(f.name)}</div>`,
         item: (f, e) => `<div>${e(f.name)}</div>`,
         no_results: () => '<div class="no-results">No matching files</div>',
       },
@@ -323,13 +327,27 @@ async function refreshFiles(n, select) {
       if (c.bottom + dd.offsetHeight > window.innerHeight && c.top > dd.offsetHeight) dd.style.top = (c.top + window.scrollY - dd.offsetHeight) + 'px';
     };
     if (!d.files.length) fileSel.disable();
-    $('#fopen').onclick = () => fileSel.items[0] && openWorkbooks(n.code, [fileSel.items[0]]);
+    $('#fopen').onclick = () => selectedFile() && openWorkbooks(n.code, [selectedFile()]);
     syncFileButtons();
   } catch (e) { toast(e.message, true); }
 }
+const selectedFile = () => fileSel && fileSel.items[0] || '';
 function syncFileButtons() {
-  fileSel_keep = fileSel && fileSel.items[0] || '';
-  const o = $('#fopen'); if (o) o.disabled = !fileSel_keep;
+  const name = fileSel_keep = selectedFile();
+  const o = $('#fopen'); if (o) o.disabled = !name || !!fileSel.options[name]?.isNew;
+  syncJobUI();
+}
+function addNewFile(n) {
+  if (!fileSel) return;
+  let name = $('#newname').value.trim();
+  if (!name) { toast('Type a name for the new file.', true); $('#newname').focus(); return; }
+  if (/[\\/]/.test(name) || name.startsWith('.')) { toast('Enter a file name only, without folders.', true); return; }
+  if (!name.includes('.')) name += '.xlsx';
+  if (!name.toLowerCase().endsWith('.xlsx')) { toast('Exports must be .xlsx files.', true); return; }
+  fileSel.enable();
+  if (!fileSel.options[name]) fileSel.addOption({name, isNew: true});
+  fileSel.setValue(name);
+  $('#newname').value = '';
 }
 function fileUrl(code, name) { return `/api/files/${encodeURIComponent(code)}/${encodeURIComponent(name)}`; }
 
@@ -375,17 +393,19 @@ async function upload(code, files) {
     toast(`Uploaded ${r.saved.length} file(s)` + (r.rejected.length ? `; rejected: ${r.rejected.join('; ')}` : ''), r.rejected.length > 0);
   } catch (e) { toast(e.message, true); }
   const n = byCode(tree, code); if (n && selected === code) refreshFiles(n, last);
+  return last;
 }
 async function dropOnNode(n, files) {
-  await upload(n.code, files);
-  if (selected !== n.code) { selected = n.code; render(); openPanel(n); }
+  const last = await upload(n.code, files);
+  if (selected !== n.code) { selected = n.code; render(); openPanel(n, last); }
 }
 
 // ---- running ------------------------------------------------------------
 async function runEntry(code) {
+  const file = selectedFile();
   try {
-    await api('/api/run', {method: 'POST', json: {code}});
-    job = {id: null, offset: 0, running: true, code, text: ''};
+    await api('/api/run', {method: 'POST', json: {code, file}});
+    job = {id: null, offset: 0, running: true, code, file, text: ''};
     $('#out').textContent = ''; syncJobUI(); poll();
   } catch (e) { toast(e.message, true); }
 }
@@ -395,11 +415,26 @@ async function sendAnswer() {
   try { await api('/api/job/answer', {method: 'POST', json: {text}}); poll(); } catch (e) { toast(e.message, true); }
 }
 function syncJobUI() {
+  syncGoto();
   const run = $('#run'); if (!run) return;
   const mine = job.code === selected;
-  run.disabled = job.running; $('#cancel').disabled = !(job.running && mine);
-  $('#runstate').textContent = job.running ? (mine ? 'Running…' : 'Another entry is running') : '';
+  const needsFile = !!byCode(tree, selected)?.folder && !selectedFile();
+  run.disabled = job.running || needsFile; $('#cancel').disabled = !(job.running && mine);
+  $('#runstate').textContent = job.running ? (mine ? 'Running…' : 'Another entry is running') : needsFile ? 'Select a file to run' : '';
 }
+function syncGoto() {
+  const b = $('#goto'), n = tree && job.running && byCode(tree, job.code);
+  b.hidden = !n;
+  if (n) b.textContent = `Go to running: ${n.label}` + (job.waiting ? ' (needs input)' : '');
+}
+function gotoRunning() {
+  const n = tree && byCode(tree, job.code); if (!n) return;
+  const chain = []; for (let p = n.parent; p && p.parent; p = p.parent) chain.unshift(p);
+  chain.forEach(p => { p.parent.children.forEach(s => collapse(s)); expanded.add(p.code); });
+  selected = n.code; render(); openPanel(n);
+  setTimeout(() => nodeEls.get(n.code)?.scrollIntoView({block: 'center', inline: 'center', behavior: 'smooth'}), 300);
+}
+$('#goto').onclick = gotoRunning;
 async function poll() {
   clearTimeout(pollTimer);
   try {
@@ -408,6 +443,7 @@ async function poll() {
     if (d.id) {
       if (d.output) { job.text = (job.text || '') + d.output; if (out && job.code === selected) { out.textContent = job.text; out.scrollTop = out.scrollHeight; } }
       job.offset = d.offset; job.running = d.running; job.code = job.code || d.code;
+      job.file = d.file; job.waiting = !!d.prompt;
       const box = $('#prompt');
       if (box) { box.classList.toggle('show', !!d.prompt && job.code === selected); if (d.prompt) { $('#q').textContent = d.prompt; $('#answer').focus(); } }
     }
@@ -438,7 +474,7 @@ window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) toast('Drop files onto an Import node (⇪) or its drop zone.', true); });
 window.addEventListener('resize', () => animateLinks(layout().visible));
 
-loadAll().then(() => api('/api/job')).then(d => { if (d.running) { job = {id: d.id, offset: 0, running: true, code: d.code, text: ''}; poll(); } });
+loadAll().then(() => api('/api/job')).then(d => { if (d.running) { job = {id: d.id, offset: 0, running: true, code: d.code, file: d.file, text: ''}; syncJobUI(); poll(); } });
 </script>
 </body>
 </html>

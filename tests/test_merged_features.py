@@ -142,3 +142,39 @@ def test_master_records_come_from_the_database(tmp_path, monkeypatch):
     assert app.read_master_from_db() == [
         {"Forename": "Ada", "Surname": "Lovelace", "school_id": "00421", "classname": "9B3CO1_B"}
     ]
+
+
+def test_collated_export_has_one_row_per_student_and_a_column_per_test(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "markbook.db")
+    app.ensure_database().close()
+    connection = sqlite3.connect(app.DB_PATH)
+    app.ensure_msforms_schema(connection)
+    for row, (school_id, surname, status) in enumerate(
+        (("1", "Adams", "CREATE"), ("2", "Brown", "CREATE"), ("3", "Gone", "DELETE")), start=2
+    ):
+        connection.execute(
+            "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, status, source_workbook, "
+            "source_sheet, source_row, row_data_json, imported_at) VALUES (?, '10A', 'DFB', '2026-12-02', ?, 'x', 'x', ?, ?, 'now')",
+            (school_id, status, row, f'{{"Forename": "F{school_id}", "Surname": "{surname}"}}'),
+        )
+    connection.execute("INSERT INTO Student (student_id) VALUES ('1')")
+    for test_id, title in ((1, "Loops"), (2, "Lists")):
+        connection.execute("INSERT INTO Test (test_id, title) VALUES (?, ?)", (test_id, title))
+        for order in (1, 2):
+            question_id = test_id * 10 + order
+            connection.execute(
+                "INSERT INTO TestQuestion (question_id, test_id, question_label, display_order, max_mark) VALUES (?, ?, ?, ?, 2)",
+                (question_id, test_id, f"Q{order}", order),
+            )
+            if test_id == 1:
+                connection.execute(
+                    "INSERT INTO TestQuestionMark (student_id, question_id, mark_awarded) VALUES ('1', ?, ?)",
+                    (question_id, order),
+                )
+    connection.commit()
+    connection.close()
+
+    rows = list(load_workbook(app.export_collated_results(tmp_path / "out.xlsx")).active.values)
+
+    assert rows[0][6:] == ("Loops (out of 4)", "Lists (out of 4)")
+    assert [(r[0], r[2], r[6], r[7]) for r in rows[1:]] == [("1", "Adams", 3, None), ("2", "Brown", None, None)]

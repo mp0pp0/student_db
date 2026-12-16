@@ -4,6 +4,8 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
+import pytest
+
 import app
 
 
@@ -87,7 +89,7 @@ def test_fuzzy_match_accepted_imports_student(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(app, "confirm_quiz_classname", lambda path: "9B3_Co1_b")
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
 
-    result = app.import_msforms_test(_forms_file(tmp_path, ["Andrew Blinov (X - 9R2)", "Ada Lovelace"]), MASTER)
+    result = app.import_msforms_test(_forms_file(tmp_path, ["Andre Blinof (X - 9R2)", "Ada Lovelace"]), MASTER)
 
     assert result["imported_students"] == 2
     assert result["unmatched"] == []
@@ -99,9 +101,33 @@ def test_fuzzy_match_declined_is_reported(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(app, "confirm_quiz_classname", lambda path: "9B3_Co1_b")
     monkeypatch.setattr("builtins.input", lambda prompt: "n")
 
-    result = app.import_msforms_test(_forms_file(tmp_path, ["Andrew Blinov (X - 9R2)", "Nobody Known"]), MASTER)
+    result = app.import_msforms_test(_forms_file(tmp_path, ["Andre Blinof (X - 9R2)", "Nobody Known"]), MASTER)
 
     assert result["imported_students"] == 0
-    assert result["unmatched"] == ["Andrew Blinov (X - 9R2)", "Nobody Known"]
+    assert result["unmatched"] == ["Andre Blinof (X - 9R2)", "Nobody Known"]
     output = capsys.readouterr().out
     assert "2 response(s) not matched" in output and "Nobody Known" in output
+
+
+def test_name_parts_link_automatically_when_only_one_contender(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "markbook.db")
+    monkeypatch.setattr(app, "confirm_quiz_classname", lambda path: "9B3_Co1_b")
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(f"should not ask: {prompt}"))
+
+    result = app.import_msforms_test(_forms_file(tmp_path, ["Andrew Blinov (X - 9R2)", "Ada Lovelace"]), MASTER)
+
+    assert result["imported_students"] == 2
+    assert result["unmatched"] == []
+    assert len(result["auto_linked"]) == 1
+    assert "Linked automatically" in capsys.readouterr().out
+
+
+def test_no_automatic_link_with_two_contenders_or_one_name_part():
+    andrei = {"Forename": "Andrei", "Surname": "Blinov", "school_id": "1"}
+    andrea = {"Forename": "Andrea", "Surname": "Blinov", "school_id": "2"}
+    anna = {"Forename": "Anna", "Surname": "Blinov", "school_id": "3"}
+    assert app.auto_forms_match("Andrew Blinov", [andrei, andrea]) is None
+    assert app.auto_forms_match("Andrew Blinov", [andrei, anna]) == andrei
+    assert app.auto_forms_match("Blinov", [andrei]) is None
+    assert app.auto_forms_match("John Blinov", [andrei]) is None  # shared surname only
+    assert app.auto_forms_match("Andrew Blinov", [andrei], exclude={"1"}) is None

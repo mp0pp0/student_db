@@ -23,6 +23,7 @@ from typing import Any
 
 import pandas as pd
 import xlsxwriter
+from xlsxwriter.image import Image as ExcelPicture
 from openpyxl import load_workbook
 
 from modules import custom_tests, test_export
@@ -99,6 +100,7 @@ MARKBOOK_IMPORT_DIR = STUDENT_DETAILS_DIR / "Import" / "FromMarkbook"
 MSFORMS_IMPORT_DIR = STUDENT_TEST_DATA_DIR / "Import" / "FromMSForms"
 CUSTOM_IMPORT_DIR = STUDENT_TEST_DATA_DIR / "Import" / "FromCustom"
 TEST_EXPORT_DIR = STUDENT_TEST_DATA_DIR / "Export" / "StudentAndTestData"
+COLLATED_EXPORT_DIR = STUDENT_TEST_DATA_DIR / "Export" / "StudentCollated"
 STUDENT_EXPORT_DIRS = {
     "allteachers.singlesheet": STUDENT_DETAILS_DIR / "Export" / "AllTeachers" / "SingleSheetForAllClasses",
     "allteachers.sheetperclass": STUDENT_DETAILS_DIR / "Export" / "AllTeachers" / "SheetPerClass",
@@ -519,9 +521,27 @@ def _is_valid_image_bytes(image_bytes: bytes | None) -> bool:
     )
 
 
+PHOTO_ROW_POINTS, PHOTO_COLUMN_WIDTH = 80, 18
+PHOTO_BOX_PIXELS = (127, 102)  # just inside a cell of the size above
+
+
 def _excel_insert_image(worksheet, row_index: int, column_index: int, image_bytes: bytes | None) -> None:
-    if image_bytes and _is_valid_image_bytes(image_bytes):
-        worksheet.embed_image(row_index, column_index, io.BytesIO(image_bytes), {"x_scale": 0.8, "y_scale": 0.8})
+    """Draw a photo inside one cell, keeping its shape.
+
+    A normal picture, not Excel's "place in cell": LibreOffice and older Excel
+    show that as #VALUE!, and this program cannot read it back on import.
+    """
+    if not image_bytes or not _is_valid_image_bytes(image_bytes):
+        return
+    picture = ExcelPicture(io.BytesIO(image_bytes))
+    width = picture.width * 96 / picture.x_dpi
+    height = picture.height * 96 / picture.y_dpi
+    scale = min(PHOTO_BOX_PIXELS[0] / width, PHOTO_BOX_PIXELS[1] / height)
+    worksheet.write_string(row_index, column_index, "")  # replaces the file name under the picture
+    worksheet.insert_image(row_index, column_index, "photo", {
+        "image_data": io.BytesIO(image_bytes), "x_scale": scale, "y_scale": scale,
+        "x_offset": 2, "y_offset": 2, "object_position": 1,  # move and size with the cell
+    })
 
 
 def export_all_rows(output_path: Path = DEFAULT_EXPORT_FILE, teacher_name: str | None = None, all_teachers: bool = False) -> None:
@@ -572,8 +592,8 @@ def export_all_rows(output_path: Path = DEFAULT_EXPORT_FILE, teacher_name: str |
         photo_column = dataframe.columns.get_loc("Photo")
         for row_index, record in enumerate(data, start=1):
             _excel_insert_image(worksheet, row_index, photo_column, record["_photo_blob"])
-            worksheet.set_row(row_index, 80)
-        worksheet.set_column(photo_column, photo_column, 18)
+            worksheet.set_row(row_index, PHOTO_ROW_POINTS)
+        worksheet.set_column(photo_column, photo_column, PHOTO_COLUMN_WIDTH)
     finally:
         writer.close()
     print(f"Exported all rows to {output_path}")
@@ -587,9 +607,15 @@ def export_by_class(output_path: Path = CLASS_EXPORT_FILE, teacher_name: str | N
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
     try:
-        rows = connection.execute(
-            "SELECT * FROM markbook_rows WHERE status != 'DELETE' ORDER BY classname, source_row"
-        ).fetchall()
+        if teacher:
+            rows = connection.execute(
+                "SELECT * FROM markbook_rows WHERE UPPER(TRIM(teachers_name))=? AND status != 'DELETE' ORDER BY classname, source_row",
+                (teacher,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM markbook_rows WHERE status != 'DELETE' ORDER BY classname, source_row"
+            ).fetchall()
     finally:
         connection.close()
 
@@ -621,8 +647,8 @@ def export_by_class(output_path: Path = CLASS_EXPORT_FILE, teacher_name: str | N
             photo_column = dataframe.columns.get_loc("Photo")
             for row_index, record in enumerate(records, start=1):
                 _excel_insert_image(worksheet, row_index, photo_column, record["_photo_blob"])
-                worksheet.set_row(row_index, 80)
-            worksheet.set_column(photo_column, photo_column, 18)
+                worksheet.set_row(row_index, PHOTO_ROW_POINTS)
+            worksheet.set_column(photo_column, photo_column, PHOTO_COLUMN_WIDTH)
     finally:
         writer.close()
     print(f"Exported per-class sheets to {output_path}")
@@ -689,6 +715,7 @@ def import_custom_test(
     custom_path: Path | None = None,
     master_records: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
+    custom_path = custom_path or SELECTED_FILE
     if custom_path is None:
         CUSTOM_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
         print(f"Looking for custom Excel files in: {CUSTOM_IMPORT_DIR}")
@@ -734,16 +761,31 @@ def export_test_data(output_path: Path | None = None) -> Path:
     return output_path
 
 
+def export_collated_results(output_path: Path | None = None) -> Path:
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"Database not found: {DB_PATH}")
+    output_path = Path(output_path or next_free_path(COLLATED_EXPORT_DIR, "collated_results"))
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        migrate_integer_student_ids(connection)
+        ensure_msforms_schema(connection)
+        test_export.export_collated(connection, output_path)
+    finally:
+        connection.close()
+    print(f"Saved collated results: {output_path}")
+    return output_path
+
+
 def get_pending_import_files() -> list[Path]:
     MARKBOOK_IMPORT_DIR.mkdir(parents=True, exist_ok=True)
     return sorted(path for path in MARKBOOK_IMPORT_DIR.iterdir() if path.is_file() and path.suffix.lower() in {".xlsx", ".xlsm"})
 
 
-def import_selected_workbooks() -> None:
+def choose_pending_import_file() -> Path | None:
     pending_files = get_pending_import_files()
     if not pending_files:
         print(f"No Excel files waiting in {MARKBOOK_IMPORT_DIR}.")
-        return
+        return None
 
     for index, file_path in enumerate(pending_files, start=1):
         print(f"  {index}. {file_path.name}")
@@ -751,12 +793,18 @@ def import_selected_workbooks() -> None:
     selection = input("Select file number (or q to cancel): ")
 
     if not selection or selection.lower() == "q":
-        return
+        return None
     if not selection.isdigit() or not 1 <= int(selection) <= len(pending_files):
         print("Invalid file selection.")
-        return
+        return None
 
-    file_path = pending_files[int(selection) - 1]
+    return pending_files[int(selection) - 1]
+
+
+def import_selected_workbooks() -> None:
+    file_path = SELECTED_FILE or choose_pending_import_file()
+    if file_path is None:
+        return
 
     if not ACTIVE_TEACHER:
         print("No active teacher selected.")
@@ -905,6 +953,8 @@ def all_teachers_export_filename(default_path: Path) -> Path:
 
 
 def ask_export_path(default_path: Path, include_teacher: bool = True) -> Path:
+    if SELECTED_FILE:
+        return SELECTED_FILE
     default_path = teacher_export_filename(default_path) if include_teacher else default_path
     target = input(f"Target filename [{default_path}]: ").strip()
     if not target:
@@ -1334,6 +1384,46 @@ def suggest_forms_match(
     return scored[0][1]
 
 
+NAME_PART_THRESHOLD = 0.8  # "Andrew" / "Andrei" passes, "Dan" / "Ian" does not
+
+
+def _name_parts_match(name: Any, record: dict[str, Any]) -> bool:
+    """True when two or more name parts pair up: at least one exactly, the rest closely.
+
+    Extra parts on one side (a middle name) are ignored.
+    """
+    left = list(_name_words(name).elements())
+    right = list(_name_words(f"{record.get('Forename', '')} {record.get('Surname', '')}").elements())
+    needed = min(len(left), len(right))
+    if needed < 2:
+        return False
+    exact = 0
+    for part in list(left):
+        if part in right:
+            left.remove(part)
+            right.remove(part)
+            exact += 1
+    close = 0
+    for part in left:
+        best = max(right, key=lambda other: SequenceMatcher(None, part, other).ratio(), default=None)
+        if best is not None and SequenceMatcher(None, part, best).ratio() >= NAME_PART_THRESHOLD:
+            right.remove(best)
+            close += 1
+    return exact >= 1 and exact + close == needed
+
+
+def auto_forms_match(
+    name: Any, master_records: list[dict[str, Any]], exclude: set[str] = frozenset()
+) -> dict[str, Any] | None:
+    """The one student whose name parts match, or None if there is no such student or several."""
+    contenders = [
+        record for record in master_records
+        if school_id_text(record.get("school_id")) not in ({""} | set(exclude))
+        and _name_parts_match(name, record)
+    ]
+    return contenders[0] if len(contenders) == 1 else None
+
+
 def confirm_fuzzy_match(name: Any, record: dict[str, Any]) -> bool:
     answer = input(
         f"No exact match for '{name}'. Use {record['Forename']} {record['Surname']} "
@@ -1454,6 +1544,7 @@ def import_msforms_test(
     if not DB_PATH.exists():
         ensure_database()
 
+    forms_path = forms_path or SELECTED_FILE
     if forms_path is None:
         folder = MSFORMS_IMPORT_DIR
         folder.mkdir(parents=True, exist_ok=True)
@@ -1505,17 +1596,29 @@ def import_msforms_test(
         (response, match_forms_name(response.get(name_heading), filtered_master))
         for response in responses
     ]
-    # Pass 2: for the rest, offer the closest unmatched student in the class (typos etc.).
+    # Pass 2: for the rest, link the only student whose name parts match; failing that,
+    # offer the closest unmatched student in the class for confirmation.
     taken = {school_id for _, school_id in matched if school_id}
     resolved: list[tuple[dict[str, Any], str | None]] = []
     unmatched: list[str] = []
+    auto_linked: list[str] = []
+    linked: dict[str, str] = {}  # repeat submissions under the same name follow the first
     for response, school_id in matched:
         name_value = response.get(name_heading)
         if not school_id:
-            suggestion = suggest_forms_match(name_value, filtered_master, exclude=taken)
-            if suggestion and confirm_fuzzy_match(name_value, suggestion):
-                school_id = school_id_text(suggestion["school_id"])
+            school_id = linked.get(_name_key(name_value))
+        if not school_id:
+            record = auto_forms_match(name_value, filtered_master, exclude=taken)
+            if record:
+                auto_linked.append(f"{name_value} -> {record['Forename']} {record['Surname']} ({record['school_id']})")
+            else:
+                suggestion = suggest_forms_match(name_value, filtered_master, exclude=taken)
+                if suggestion and confirm_fuzzy_match(name_value, suggestion):
+                    record = suggestion
+            if record:
+                school_id = school_id_text(record["school_id"])
                 taken.add(school_id)
+                linked[_name_key(name_value)] = school_id
         if not school_id:
             unmatched.append(str(name_value or "").strip() or "(blank name)")
         resolved.append((response, school_id))
@@ -1610,11 +1713,16 @@ def import_msforms_test(
         "imported_students": len(selected_by_student),
         "imported_marks": imported_marks,
         "unmatched": unmatched,
+        "auto_linked": auto_linked,
     }
     print(f"Test: {test_title}")
     print(f"Questions: {len(questions)}")
     print(f"Imported students: {len(selected_by_student)}")
     print(f"Imported marks: {imported_marks}")
+    if auto_linked:
+        print(f"Linked automatically on name parts ({len(auto_linked)}):")
+        for line in auto_linked:
+            print(f"  - {line}")
     if unmatched:
         print(f"WARNING: {len(unmatched)} response(s) not matched to a student in {class_name} and NOT imported:")
         for name in unmatched:
@@ -1700,7 +1808,8 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "studenttestdata.export": (
         "Student Test Data > Export",
         [
-            ("studenttestdata.export.studentandtestdata", "Export student and test data to Excel"),
+            ("studenttestdata.export.studentandbyquestiontestdata", "Export student and test data by question"),
+            ("studenttestdata.export.studentcollated", "Export collated results (one row per student)"),
         ],
         "Back",
     ),
@@ -1726,6 +1835,8 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
 }
 
 # Until a teacher is chosen, only these entries can be selected or run.
+SELECTED_FILE: Path | None = None  # set only while run_entry runs an action for a chosen file
+
 PRE_TEACHER_CODES = {"init", "init.teacher", "web.start"}  # the web UI can set the teacher itself
 
 # Leaf code -> name of the module-level function that runs it. Names are looked
@@ -1740,7 +1851,8 @@ ACTIONS: dict[str, str] = {
     "studentdetails.export.currentteacher.sheetperclass": "action_export_teacher_classes",
     "studenttestdata.import.msforms": "import_msforms_test",
     "studenttestdata.import.custom": "import_custom_test",
-    "studenttestdata.export.studentandtestdata": "action_export_test_data",
+    "studenttestdata.export.studentandbyquestiontestdata": "action_export_test_data",
+    "studenttestdata.export.studentcollated": "action_export_collated",
     "config.db.init": "action_init_database",
     "config.db.clear": "clear_database",
     "config.db.checkimages": "action_check_images",
@@ -1794,6 +1906,11 @@ def action_export_all_classes() -> None:
 def action_export_test_data() -> None:
     default = next_free_path(TEST_EXPORT_DIR, "test_results_export")
     export_test_data(ask_export_path(default, include_teacher=False))
+
+
+def action_export_collated() -> None:
+    default = next_free_path(COLLATED_EXPORT_DIR, "collated_results")
+    export_collated_results(ask_export_path(default, include_teacher=False))
 
 
 def action_init_database() -> None:
@@ -1915,12 +2032,21 @@ def all_menu_codes() -> list[tuple[str, str]]:
     return result
 
 
-def run_entry(code: str) -> None:
-    """Run one menu entry by code: a submenu or a leaf action."""
+def run_entry(code: str, selected_file: Path | None = None) -> None:
+    """Run one menu entry by code: a submenu or a leaf action.
+
+    selected_file is a file already chosen by the caller (the web page); imports
+    read it and exports write to it without asking for one.
+    """
+    global SELECTED_FILE
     if not ACTIVE_TEACHER and code not in PRE_TEACHER_CODES:
         raise RuntimeError("No active teacher selected. Run 'init.teacher' first (or pass --teacher).")
     if code in ACTIONS:
-        globals()[ACTIONS[code]]()
+        SELECTED_FILE = selected_file
+        try:
+            globals()[ACTIONS[code]]()
+        finally:
+            SELECTED_FILE = None
     elif code in MENUS:
         run_menu(code)
     else:

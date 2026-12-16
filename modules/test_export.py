@@ -1,4 +1,6 @@
-"""Export the test model (every student against every question) as one flat table.
+"""Export the test model to Excel: by question, or collated to one row per student.
+
+The by-question export is every student against every question, as one flat table.
 
 Each row also carries the student's name, class(es) and form details, taken
 from the markbook rows in the database (non-deleted records only). A student
@@ -44,6 +46,42 @@ def student_details(connection: sqlite3.Connection) -> dict[str, list[str]]:
     return details
 
 
+def export_collated(connection: sqlite3.Connection, output: Path) -> Path:
+    """One row per student, with a total mark column for each test.
+
+    Every student in the markbook is listed, plus anyone who has marks but is no
+    longer there. A test the student has no marks for is left blank.
+    """
+    tests = connection.execute(
+        "SELECT t.test_id, t.title, SUM(q.max_mark) FROM Test AS t "
+        "LEFT JOIN TestQuestion AS q ON q.test_id = t.test_id GROUP BY t.test_id ORDER BY t.test_id"
+    ).fetchall()
+    totals: dict[str, dict[int, float]] = {}
+    for student_id, test_id, total in connection.execute(
+        "SELECT m.student_id, q.test_id, SUM(m.mark_awarded) FROM TestQuestionMark AS m "
+        "JOIN TestQuestion AS q ON q.question_id = m.question_id GROUP BY m.student_id, q.test_id"
+    ):
+        totals.setdefault(str(student_id), {})[test_id] = total
+
+    titles = [title for _, title, _ in tests]
+    headers = HEADERS[:6]
+    for test_id, title, out_of in tests:
+        label = f"{title} [{test_id}]" if titles.count(title) > 1 else title
+        headers.append(label if out_of is None else f"{label} (out of {out_of:g})")
+
+    details = student_details(connection)
+    blank = [""] * 5
+    students = sorted(
+        set(details) | set(totals),
+        key=lambda key: [value.casefold() for value in (details.get(key, blank)[i] for i in (2, 1, 0))] + [key],
+    )
+    rows = [
+        [key, *details.get(key, blank), *(totals.get(key, {}).get(test_id) for test_id, _, _ in tests)]
+        for key in students
+    ]
+    return _write_table(output, "Collated Results", headers, rows)
+
+
 def export_test_data(connection: sqlite3.Connection, output: Path) -> Path:
     rows = connection.execute(
         """
@@ -61,12 +99,19 @@ def export_test_data(connection: sqlite3.Connection, output: Path) -> Path:
     details = student_details(connection)
     blank = [""] * 5
 
+    return _write_table(
+        output, "Test Data", HEADERS,
+        [[row[0], *details.get(str(row[0]), blank), *row[1:]] for row in rows],
+    )
+
+
+def _write_table(output: Path, title: str, headers: list[str], rows: list[list]) -> Path:
     workbook = Workbook()
     sheet = workbook.active
-    sheet.title = "Test Data"
-    sheet.append(HEADERS)
+    sheet.title = title
+    sheet.append(headers)
     for row in rows:
-        sheet.append([row[0], *details.get(str(row[0]), blank), *row[1:]])
+        sheet.append(row)
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
     for cell in sheet[1]:

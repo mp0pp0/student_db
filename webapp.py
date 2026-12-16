@@ -55,8 +55,10 @@ def entry_folder(code: str) -> dict[str, Any] | None:
     prefix = "studentdetails.export."
     if code.startswith(prefix) and code[len(prefix):] in markbook.STUDENT_EXPORT_DIRS:
         return {"mode": "download", "path": Path(markbook.STUDENT_EXPORT_DIRS[code[len(prefix):]])}
-    if code == "studenttestdata.export.studentandtestdata":
+    if code == "studenttestdata.export.studentandbyquestiontestdata":
         return {"mode": "download", "path": Path(markbook.TEST_EXPORT_DIR)}
+    if code == "studenttestdata.export.studentcollated":
+        return {"mode": "download", "path": Path(markbook.COLLATED_EXPORT_DIR)}
     return None
 
 
@@ -110,7 +112,10 @@ def preview_workbook(path: Path) -> list[dict[str, Any]]:
                 if len(rows) >= PREVIEW_MAX_ROWS:
                     truncated = True
                     break
-                rows.append([preview_cell(value) for value in row])
+                cells = [preview_cell(value) for value in row]
+                if rows:  # a picture placed in a cell reads back as an error value
+                    cells = ["[photo]" if v == "#VALUE!" and head == "Photo" else v for head, v in zip(rows[0], cells)]
+                rows.append(cells)
             # read-only sheets pad every row to max_col; trim to the columns actually used
             width = max((max((i + 1 for i, v in enumerate(r) if v != ""), default=0) for r in rows), default=0)
             sheets.append({"name": sheet.title, "rows": [r[:width] for r in rows], "truncated": truncated})
@@ -139,9 +144,10 @@ def list_folder(folder: Path, extensions: set[str] | None = None) -> list[dict[s
 # ---------------------------------------------------------------------------
 
 class Job:
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, file: Path | None = None) -> None:
         self.id = secrets.token_hex(6)
         self.code = code
+        self.file = file
         self.output = ""
         self.prompt: str | None = None
         self.running = True
@@ -234,7 +240,9 @@ class Router:
 def run_job(router: Router, job: Job) -> None:
     router.job = job
     try:
-        markbook.run_entry(job.code)
+        if job.file:
+            job.write(f"File: {display_path(job.file)}\n")
+        markbook.run_entry(job.code, job.file)
         job.write("\nDone.\n")
     except EOFError:
         job.write("\nCancelled.\n")
@@ -292,6 +300,7 @@ def create_app() -> Flask:
         if request.method == "POST" and request.headers.get("X-CSRF-Token") != token:
             abort(403, "Missing or invalid CSRF token")
 
+    @web.errorhandler(400)
     @web.errorhandler(403)
     @web.errorhandler(404)
     @web.errorhandler(409)
@@ -330,18 +339,43 @@ def create_app() -> Flask:
 
     # --- running entries ---------------------------------------------------
 
+    def run_target(code: str, raw: str) -> Path | None:
+        """The file a run applies to: an existing one to import, or an export target."""
+        folder = entry_folder(code)
+        if not folder:
+            return None
+        upload = folder["mode"] == "upload"
+        if not raw:
+            if upload:
+                abort(400, "Select a file first.")
+            return None
+        if "/" in raw or "\\" in raw:
+            abort(400, "Enter a file name only, without folders.")
+        if not upload and not Path(raw).suffix:
+            raw += ".xlsx"
+        try:
+            name = clean_upload_name(raw, folder["extensions"] if upload else {".xlsx"})
+        except ValueError as exc:
+            abort(400, str(exc).replace("can be uploaded here", "can be used here"))
+        path = folder["path"] / name
+        if upload and not path.is_file():
+            abort(404, f"File not found: {name}")
+        return path
+
     @web.post("/api/run")
     def api_run():
-        code = str((request.get_json(silent=True) or {}).get("code", ""))
+        payload = request.get_json(silent=True) or {}
+        code = str(payload.get("code", ""))
         if code not in markbook.ACTIONS or code in BROWSER_HIDDEN:
             abort(404, f"Not a runnable entry: {code!r}")
         if not markbook.ACTIVE_TEACHER and code not in markbook.PRE_TEACHER_CODES:
             abort(409, "No active teacher selected.")
+        target = run_target(code, str(payload.get("file") or "").strip())
         with start_lock:
             if router.job and router.job.running:
                 abort(409, "Another job is still running.")
             router.install()
-            job = Job(code)
+            job = Job(code, target)
             job.thread = threading.Thread(target=run_job, args=(router, job), daemon=True)
             router.job = job
             job.thread.start()
@@ -356,6 +390,7 @@ def create_app() -> Flask:
         output = job.output
         return jsonify(
             id=job.id, code=job.code, running=job.running, prompt=job.prompt,
+            file=job.file.name if job.file else None,
             output=output[since:], offset=len(output),
         )
 
