@@ -115,7 +115,7 @@
   .rsheet .multiples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 10px; }
   .rsheet .multiples > div { background: var(--tint); border-left: 6px solid var(--row); border-radius: 6px; padding: 3px 0 2px; }
   .rsheet .multiples b { display: block; padding-left: 8px; min-height: 2.6em; font-weight: 600; font-size: 15px; }
-  .rsheet .comment { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 3px; }
+  .rsheet .comment { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 3px; break-inside: avoid; }
   @page { size: A4 portrait; margin: 10mm; }
   @media print {
     html, body { height: auto; } body { display: block; background: #fff; }
@@ -942,9 +942,10 @@ function paintReport(page, s, d, height) {
           return `<div style="--row:${color};--tint:${color}24"><b>${esc(item.title)}</b>${values.every(v => v === null) ? `<div class="empty" style="height:${height.obs}px">not rated</div>`
             : lineChart(cell, height.obs, xs, [{color, values, tips: seen.map((o, i) => `${day(o.date)}: ${values[i]}%`)}])}</div>`;
         }).join('') + '</div>';
-    const notes = d.comments.slice(-3).reverse();
-    comments = notes.length ? '<h3>Latest comments</h3>' + notes.map(o => `<div class="comment"><b>${day(o.recorded_at.slice(0, 10))}:</b> ${esc(o.text)}</div>`).join('') : '';
   }
+  // every comment in full, newest first; a long history runs onto a second page
+  const notes = d.comments.slice().reverse();
+  if (notes.length) comments = `<h3>Comments (${notes.length})</h3>` + notes.map(o => `<div class="comment"><b>${day(o.recorded_at.slice(0, 10))}:</b> ${esc(o.text)}</div>`).join('');
   page.innerHTML = `<div class="head">${s.photo ? `<img src="/api/namegame/photo/${s.photo}" alt="Student photo">` : ''}
       <div><div class="name">${esc(s.forename)} ${esc(s.surname)}</div><div>${esc(s.classes)} · Teacher ${esc(reportTeacher)}</div>
       <div class="empty">Report date ${new Date().toLocaleDateString()}</div></div></div>
