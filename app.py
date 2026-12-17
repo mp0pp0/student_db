@@ -13,6 +13,7 @@ import mimetypes
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
@@ -92,23 +93,54 @@ DEFAULT_EXPORT_FILE = configured_path("default_export_file", "ExportedMarkbook.x
 CLASS_EXPORT_FILE = configured_path("class_export_file", "ClassExports.xlsx")
 ARCHIVE_DIR = configured_path("archive_dir", "Archive")
 
-# Working folders are named after the menu entries that use them, so they are
-# easy to find: <Menu>/<Submenu>/<Entry>.
-STUDENT_DETAILS_DIR = APP_DIR / "StudentDetails"
-STUDENT_TEST_DATA_DIR = APP_DIR / "StudentTestData"
-MARKBOOK_IMPORT_DIR = STUDENT_DETAILS_DIR / "Import" / "FromMarkbook"
-MSFORMS_IMPORT_DIR = STUDENT_TEST_DATA_DIR / "Import" / "FromMSForms"
-CUSTOM_IMPORT_DIR = STUDENT_TEST_DATA_DIR / "Import" / "FromCustom"
-TEST_EXPORT_DIR = STUDENT_TEST_DATA_DIR / "Export" / "StudentAndTestData"
-COLLATED_EXPORT_DIR = STUDENT_TEST_DATA_DIR / "Export" / "StudentCollated"
-STUDENT_EXPORT_DIRS = {
-    "allteachers.singlesheet": STUDENT_DETAILS_DIR / "Export" / "AllTeachers" / "SingleSheetForAllClasses",
-    "allteachers.sheetperclass": STUDENT_DETAILS_DIR / "Export" / "AllTeachers" / "SheetPerClass",
-    "currentteacher.singlesheet": STUDENT_DETAILS_DIR / "Export" / "CurrentTeacher" / "SingleSheetForAllClasses",
-    "currentteacher.sheetperclass": STUDENT_DETAILS_DIR / "Export" / "CurrentTeacher" / "SheetPerClass",
+# Working folders, keyed by the menu code that uses them. config.json "folders"
+# overrides these defaults; a relative path is taken from the app folder. The
+# defaults are named after the menu entries so they are easy to find.
+DEFAULT_FOLDERS = {
+    "studentsisdata.import.markbook": "StudentSISData/Import/FromMarkbook",
+    "studentsisdata.export.allteachers.singlesheet": "StudentSISData/Export/AllTeachers/SingleSheetForAllClasses",
+    "studentsisdata.export.allteachers.sheetperclass": "StudentSISData/Export/AllTeachers/SheetPerClass",
+    "studentsisdata.export.currentteacher.singlesheet": "StudentSISData/Export/CurrentTeacher/SingleSheetForAllClasses",
+    "studentsisdata.export.currentteacher.sheetperclass": "StudentSISData/Export/CurrentTeacher/SheetPerClass",
+    "studenttestdata.import.msforms": "StudentTestData/Import/FromMSForms",
+    "studenttestdata.import.custom": "StudentTestData/Import/FromCustom",
+    "studenttestdata.export.studentandbyquestiontestdata": "StudentTestData/Export/StudentAndTestData",
+    "studenttestdata.export.studentcollated": "StudentTestData/Export/StudentCollated",
 }
-# Markbook workbooks that have been imported.
-PROCESSED_SUBFOLDER = "processed"  # created inside an import folder once a file there has been imported
+# Codes from before "Student Details" became "Student SIS Data" still work.
+RENAMED_CODE_PREFIXES = {"studentdetails": "studentsisdata"}
+
+
+def current_code(code: str) -> str:
+    head, dot, rest = code.partition(".")
+    return RENAMED_CODE_PREFIXES.get(head, head) + dot + rest
+
+
+def configured_folder(code: str) -> Path:
+    folders = CONFIG.get("folders", {})
+    if not isinstance(folders, dict) or set(folders) - set(DEFAULT_FOLDERS):
+        unknown = sorted(set(folders) - set(DEFAULT_FOLDERS)) if isinstance(folders, dict) else folders
+        raise ValueError(f"Configuration 'folders' has entries that are not menu codes with a folder: {unknown}")
+    value = folders.get(code, DEFAULT_FOLDERS[code])
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Configuration folder for '{code}' must be a non-empty string")
+    path = Path(value)
+    return path if path.is_absolute() else APP_DIR / path
+
+
+MARKBOOK_IMPORT_DIR = configured_folder("studentsisdata.import.markbook")
+MSFORMS_IMPORT_DIR = configured_folder("studenttestdata.import.msforms")
+CUSTOM_IMPORT_DIR = configured_folder("studenttestdata.import.custom")
+TEST_EXPORT_DIR = configured_folder("studenttestdata.export.studentandbyquestiontestdata")
+COLLATED_EXPORT_DIR = configured_folder("studenttestdata.export.studentcollated")
+STUDENT_EXPORT_DIRS = {
+    key: configured_folder(f"studentsisdata.export.{key}")
+    for key in (
+        "allteachers.singlesheet", "allteachers.sheetperclass",
+        "currentteacher.singlesheet", "currentteacher.sheetperclass",
+    )
+}
+PROCESSED_SUBFOLDER = str(CONFIG.get("processed_subfolder") or "processed")  # inside each import folder
 AUTO_MODE = False  # True while "process all imports" runs: nothing is asked
 REQUIRED_DB_COLUMNS = {
     "id",
@@ -699,7 +731,7 @@ def read_master_from_db() -> list[dict[str, str]]:
             "classname": str(classname or "").strip(),
         }
     if not records:
-        raise ValueError("No students in the database. Import student details first (Student Details > Import).")
+        raise ValueError("No students in the database. Import student details first (Student SIS Data > Import).")
     return list(records.values())
 
 
@@ -867,7 +899,7 @@ def process_all_imports() -> None:
     """Import every waiting file without asking anything. Students first, so tests can match them."""
     global AUTO_MODE
     imports = [
-        ("Student details (markbook)", MARKBOOK_IMPORT_DIR, {".xlsx", ".xlsm"}, import_markbook_file),
+        ("Student SIS data (markbook)", MARKBOOK_IMPORT_DIR, {".xlsx", ".xlsm"}, import_markbook_file),
         ("Test data (MS Forms)", MSFORMS_IMPORT_DIR, {".xlsx"}, import_msforms_test),
         ("Test data (custom)", CUSTOM_IMPORT_DIR, {".xlsx"}, import_custom_test),
     ]
@@ -1803,7 +1835,7 @@ def import_msforms_test(
 # Menus and menu codes
 #
 # Every menu entry has a unique, stable, hierarchical code that mirrors its
-# place in the menu tree, e.g. studentdetails.export.currentteacher.sheetperclass.
+# place in the menu tree, e.g. studentsisdata.export.currentteacher.sheetperclass.
 # Codes can be typed at any menu prompt instead of the number, or passed on the
 # command line to run an entry directly:
 #
@@ -1819,46 +1851,46 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "main": (
         "Markbook SQLite Menu",
         [
-            ("studentdetails", "Student Details"),
+            ("studentsisdata", "Student SIS Data"),
             ("studenttestdata", "Student Test Data"),
-            ("init", "Init"),
-            ("config", "Config"),
+            ("config", "Config/Init"),
             ("imports.processall", "Process all imports"),
+            ("student", "Student"),
             ("web.start", "Start web interface"),
         ],
         "Exit",
     ),
-    "studentdetails": (
-        "Student Details",
-        [("studentdetails.import", "Import"), ("studentdetails.export", "Export")],
+    "studentsisdata": (
+        "Student SIS Data",
+        [("studentsisdata.import", "Import"), ("studentsisdata.export", "Export")],
         "Back",
     ),
-    "studentdetails.import": (
-        "Student Details > Import",
-        [("studentdetails.import.markbook", "From Markbook")],
+    "studentsisdata.import": (
+        "Student SIS Data > Import",
+        [("studentsisdata.import.markbook", "From Markbook")],
         "Back",
     ),
-    "studentdetails.export": (
-        "Student Details > Export",
+    "studentsisdata.export": (
+        "Student SIS Data > Export",
         [
-            ("studentdetails.export.allteachers", "All Teachers"),
-            ("studentdetails.export.currentteacher", "Current Teacher{teacher}"),
+            ("studentsisdata.export.allteachers", "All Teachers"),
+            ("studentsisdata.export.currentteacher", "Current Teacher{teacher}"),
         ],
         "Back",
     ),
-    "studentdetails.export.allteachers": (
-        "Student Details > Export > All Teachers",
+    "studentsisdata.export.allteachers": (
+        "Student SIS Data > Export > All Teachers",
         [
-            ("studentdetails.export.allteachers.singlesheet", "Single Sheet for all Classes"),
-            ("studentdetails.export.allteachers.sheetperclass", "Sheet per Class"),
+            ("studentsisdata.export.allteachers.singlesheet", "Single Sheet for all Classes"),
+            ("studentsisdata.export.allteachers.sheetperclass", "Sheet per Class"),
         ],
         "Back",
     ),
-    "studentdetails.export.currentteacher": (
-        "Student Details > Export > Current Teacher{teacher}",
+    "studentsisdata.export.currentteacher": (
+        "Student SIS Data > Export > Current Teacher{teacher}",
         [
-            ("studentdetails.export.currentteacher.singlesheet", "Single Sheet for all Classes"),
-            ("studentdetails.export.currentteacher.sheetperclass", "Sheet per Class"),
+            ("studentsisdata.export.currentteacher.singlesheet", "Single Sheet for all Classes"),
+            ("studentsisdata.export.currentteacher.sheetperclass", "Sheet per Class"),
         ],
         "Back",
     ),
@@ -1883,13 +1915,18 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
         ],
         "Back",
     ),
-    "init": (
-        "Init (optional)",
-        [("init.teacher", "Set Active Teacher Name")],
+    "student": (
+        "Student",
+        [("student.namegame", "Student Name Game")],
+        "Back",
+    ),
+    "config.init": (
+        "Config/Init > Init (optional)",
+        [("config.init.teacher", "Set Active Teacher Name")],
         "Back",
     ),
     "config": (
-        "Config",
+        "Config/Init",
         [
             ("config.db.init", "Initialise database"),
             ("config.db.clear", "Clear imported rows"),
@@ -1899,6 +1936,7 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
             ("config.student.markdelete", "Mark student DELETE"),
             ("config.student.purgedeleted", "Permanently delete all status=DELETE students"),
             ("config.student.resetupdates", "Change this teacher's status=UPDATE rows to CREATE"),
+            ("config.init", "Init"),
         ],
         "Back",
     ),
@@ -1913,16 +1951,16 @@ for _flag in ("dev", "debug"):
 
 # What each entry does, shown at the bottom of the web page.
 DESCRIPTIONS: dict[str, str] = {
-    "studentdetails": "Import student records from your markbook, or export them to Excel.",
-    "studentdetails.import": "Bring student records into the database.",
-    "studentdetails.import.markbook": "Read a markbook workbook (one sheet per class, with photos) into the database for the active teacher.",
-    "studentdetails.export": "Save student records to Excel, with photos.",
-    "studentdetails.export.allteachers": "Export the records of every teacher's students.",
-    "studentdetails.export.allteachers.singlesheet": "All teachers' students on one sheet.",
-    "studentdetails.export.allteachers.sheetperclass": "All teachers' students, one sheet for each class.",
-    "studentdetails.export.currentteacher": "Export only the active teacher's students.",
-    "studentdetails.export.currentteacher.singlesheet": "The active teacher's students on one sheet.",
-    "studentdetails.export.currentteacher.sheetperclass": "The active teacher's students, one sheet for each class.",
+    "studentsisdata": "Import student records from your markbook, or export them to Excel.",
+    "studentsisdata.import": "Bring student records into the database.",
+    "studentsisdata.import.markbook": "Read a markbook workbook (one sheet per class, with photos) into the database for the active teacher.",
+    "studentsisdata.export": "Save student records to Excel, with photos.",
+    "studentsisdata.export.allteachers": "Export the records of every teacher's students.",
+    "studentsisdata.export.allteachers.singlesheet": "All teachers' students on one sheet.",
+    "studentsisdata.export.allteachers.sheetperclass": "All teachers' students, one sheet for each class.",
+    "studentsisdata.export.currentteacher": "Export only the active teacher's students.",
+    "studentsisdata.export.currentteacher.singlesheet": "The active teacher's students on one sheet.",
+    "studentsisdata.export.currentteacher.sheetperclass": "The active teacher's students, one sheet for each class.",
     "studenttestdata": "Import test results, or export them to Excel.",
     "studenttestdata.import": "Bring test results into the database. Import student details first so names can be matched.",
     "studenttestdata.import.msforms": "Read a Microsoft Forms results export. The class is taken from the file name.",
@@ -1930,9 +1968,9 @@ DESCRIPTIONS: dict[str, str] = {
     "studenttestdata.export": "Save test results to Excel.",
     "studenttestdata.export.studentandbyquestiontestdata": "Every student's mark and answer for every question, one row for each.",
     "studenttestdata.export.studentcollated": "One row for each student, with a total mark for each test.",
-    "init": "Optional set-up for this session.",
-    "init.teacher": "Choose the active teacher for imports and exports. Applies until the program is closed.",
-    "config": "Database upkeep and program settings.",
+    "config.init": "Optional set-up for this session.",
+    "config.init.teacher": "Choose the active teacher for imports and exports. Applies until the program is closed.",
+    "config": "Choose the teacher, look after the database and change program settings.",
     "config.db.init": "Create the database and its tables if they do not exist.",
     "config.db.clear": "Delete ALL student records from the database, at once and without asking. Test results are kept.",
     "config.db.checkimages": "Not working yet: it asks for a workbook but does not count its images.",
@@ -1947,24 +1985,27 @@ DESCRIPTIONS: dict[str, str] = {
     "config.student.resetupdates": "Change the active teacher's UPDATE records back to CREATE, after confirmation.",
     "imports.processall": "Import every waiting file (students first, then tests) without asking questions. Doubtful test names are left for you.",
     "web.start": "Open this menu as a web page.",
+    "student": "Activities about your students.",
+    "student.namegame": "Flashcards to learn names: a photo on the front, the name on the back. Filter by teacher and class.",
 }
 
 # Until a teacher is chosen, only these entries can be selected or run.
 SELECTED_FILE: Path | None = None  # set only while run_entry runs an action for a chosen file
 
-PRE_TEACHER_CODES = {"init", "init.teacher", "web.start"}  # the web UI can set the teacher itself
+PRE_TEACHER_CODES = {"config", "config.init", "config.init.teacher", "web.start"}  # the web UI can set the teacher itself
 
 # Leaf code -> name of the module-level function that runs it. Names are looked
 # up when the entry runs, so the functions can be defined anywhere in this file.
 ACTIONS: dict[str, str] = {
-    "init.teacher": "select_teacher",
+    "config.init.teacher": "select_teacher",
     "web.start": "start_web_interface",
+    "student.namegame": "action_name_game",
     "imports.processall": "process_all_imports",
-    "studentdetails.import.markbook": "import_selected_workbooks",
-    "studentdetails.export.allteachers.singlesheet": "action_export_all_rows",
-    "studentdetails.export.allteachers.sheetperclass": "action_export_all_classes",
-    "studentdetails.export.currentteacher.singlesheet": "action_export_teacher_rows",
-    "studentdetails.export.currentteacher.sheetperclass": "action_export_teacher_classes",
+    "studentsisdata.import.markbook": "import_selected_workbooks",
+    "studentsisdata.export.allteachers.singlesheet": "action_export_all_rows",
+    "studentsisdata.export.allteachers.sheetperclass": "action_export_all_classes",
+    "studentsisdata.export.currentteacher.singlesheet": "action_export_teacher_rows",
+    "studentsisdata.export.currentteacher.sheetperclass": "action_export_teacher_classes",
     "studenttestdata.import.msforms": "import_msforms_test",
     "studenttestdata.import.custom": "import_custom_test",
     "studenttestdata.export.studentandbyquestiontestdata": "action_export_test_data",
@@ -1993,7 +2034,15 @@ def start_web_interface() -> None:
     if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
         raise ValueError(f"Invalid port: {port_text}")
     try:
-        webapp.serve("127.0.0.1", int(port_text))
+        if DEV:
+            # Auto-restart re-runs the program it is in; run the web app on its own
+            # so a restart brings back the server, not this menu.
+            command = [sys.executable, str(APP_DIR / "webapp.py"), "--port", port_text, "--reload"]
+            if ACTIVE_TEACHER:
+                command += ["--teacher", ACTIVE_TEACHER]
+            subprocess.run(command, check=False)
+        else:
+            webapp.serve("127.0.0.1", int(port_text))
     except KeyboardInterrupt:
         pass
     print("\nWeb interface stopped.")
@@ -2029,6 +2078,10 @@ def action_export_test_data() -> None:
 def action_export_collated() -> None:
     default = next_free_path(COLLATED_EXPORT_DIR, "collated_results")
     export_collated_results(ask_export_path(default, include_teacher=False))
+
+
+def action_name_game() -> None:
+    print("The Student Name Game shows photos, so it is only in the web interface (web.start).")
 
 
 def action_init_database() -> None:
@@ -2165,8 +2218,9 @@ def run_entry(code: str, selected_file: Path | None = None) -> None:
     read it and exports write to it without asking for one.
     """
     global SELECTED_FILE
+    code = current_code(code)
     if not ACTIVE_TEACHER and code not in PRE_TEACHER_CODES:
-        raise RuntimeError("No active teacher selected. Run 'init.teacher' first (or pass --teacher).")
+        raise RuntimeError("No active teacher selected. Run 'config.init.teacher' first (or pass --teacher).")
     if code in ACTIONS:
         SELECTED_FILE = selected_file
         try:
@@ -2218,7 +2272,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("code", nargs="?", help="menu code to run, e.g. studenttestdata.import.msforms (see --list)")
     parser.add_argument("--list", action="store_true", help="list every menu code and exit")
-    parser.add_argument("--teacher", help="active teacher (equivalent to init.teacher)")
+    parser.add_argument("--teacher", help="active teacher (equivalent to config.init.teacher)")
     args = parser.parse_args(argv)
 
     if args.list:

@@ -351,10 +351,9 @@ def test_main_menu_shows_tree_with_codes(isolated_app, monkeypatch, capsys):
 
     output = capsys.readouterr().out
     assert "Markbook SQLite Menu — Teacher: MZP" in output
-    assert "1. Student Details [studentdetails]" in output
+    assert "1. Student SIS Data [studentsisdata]" in output
     assert "2. Student Test Data [studenttestdata]" in output
-    assert "3. Init [init]" in output
-    assert "4. Config [config]" in output
+    assert "3. Config/Init [config]" in output
     assert "q. Exit" in output
 
 
@@ -369,20 +368,20 @@ def test_menu_codes_are_unique_and_every_leaf_has_an_action():
 
 def test_only_init_is_selectable_before_a_teacher_is_chosen(isolated_app, monkeypatch, capsys):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
-    answers = iter(["studentdetails", "q"])
+    answers = iter(["studentsisdata", "q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
     app.menu()
 
     output = capsys.readouterr().out
-    assert "1. Init [init]" in output
-    assert "Student Details" not in output
+    assert "1. Config/Init [config]" in output
+    assert "Student SIS Data" not in output
     assert "Invalid menu option." in output
 
 
 def test_init_menu_sets_teacher_then_unlocks_main_menu(isolated_app, monkeypatch, capsys):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
-    answers = iter(["1", "init.teacher", "1", "q", "q"])
+    answers = iter(["1", "1", "config.init.teacher", "1", "q", "q", "q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
     app.menu()
@@ -405,8 +404,8 @@ def test_run_entry_by_code_and_current_teacher_label(isolated_app, monkeypatch, 
     assert calls == ["forms"]
 
     monkeypatch.setattr("builtins.input", lambda prompt: "q")
-    app.run_entry("studentdetails.export")
-    assert "Current Teacher (MZP) [studentdetails.export.currentteacher]" in capsys.readouterr().out
+    app.run_entry("studentsisdata.export")
+    assert "Current Teacher (MZP) [studentsisdata.export.currentteacher]" in capsys.readouterr().out
 
 
 def test_submenus_route_by_number_and_code(isolated_app, monkeypatch):
@@ -414,7 +413,7 @@ def test_submenus_route_by_number_and_code(isolated_app, monkeypatch):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
     monkeypatch.setattr(app, "import_selected_workbooks", lambda: calls.append("markbook"))
     monkeypatch.setattr(app, "import_custom_test", lambda: calls.append("custom"))
-    # main -> studentdetails -> import -> markbook ; then studenttestdata -> import -> custom
+    # main -> studentsisdata -> import -> markbook ; then studenttestdata -> import -> custom
     answers = iter(["1", "1", "1", "q", "q", "2", "1", "studenttestdata.import.custom", "q", "q", "q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
@@ -429,8 +428,8 @@ def test_export_entries_write_to_menu_named_folders(isolated_app, monkeypatch):
     monkeypatch.setattr(app, "export_all_rows", lambda output_path, **kw: calls.append((output_path, kw)))
     monkeypatch.setattr("builtins.input", lambda prompt: "")
 
-    app.run_entry("studentdetails.export.currentteacher.singlesheet")
-    app.run_entry("studentdetails.export.allteachers.singlesheet")
+    app.run_entry("studentsisdata.export.currentteacher.singlesheet")
+    app.run_entry("studentsisdata.export.allteachers.singlesheet")
 
     folders = app.STUDENT_EXPORT_DIRS
     assert calls[0][0].parent == folders["currentteacher.singlesheet"]
@@ -439,7 +438,7 @@ def test_export_entries_write_to_menu_named_folders(isolated_app, monkeypatch):
 
 
 def test_default_folders_are_named_after_menu_entries():
-    assert app.MARKBOOK_IMPORT_DIR.parts[-3:] == ("StudentDetails", "Import", "FromMarkbook")
+    assert app.MARKBOOK_IMPORT_DIR.parts[-3:] == ("StudentSISData", "Import", "FromMarkbook")
     assert app.MSFORMS_IMPORT_DIR.parts[-3:] == ("StudentTestData", "Import", "FromMSForms")
     assert app.CUSTOM_IMPORT_DIR.parts[-3:] == ("StudentTestData", "Import", "FromCustom")
     assert app.TEST_EXPORT_DIR.parts[-3:] == ("StudentTestData", "Export", "StudentAndTestData")
@@ -584,7 +583,7 @@ def test_export_menu_prompts_for_target_and_routes(isolated_app, monkeypatch, tm
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     monkeypatch.setattr(app, "export_all_rows", lambda output_path: calls.append(output_path))
 
-    app.run_entry("studentdetails.export.currentteacher.singlesheet")
+    app.run_entry("studentsisdata.export.currentteacher.singlesheet")
 
     assert calls == [target]
 

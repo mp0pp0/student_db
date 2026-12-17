@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import builtins
+import os
 import secrets
 import sqlite3
 import sys
@@ -29,12 +30,14 @@ from openpyxl import load_workbook
 from werkzeug.security import safe_join
 
 import app as markbook
+from modules import name_game
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 PREVIEW_MAX_ROWS = 500
 PREVIEW_MAX_COLS = 50
 ROOT_CODE = "root"
+TOKEN_VARIABLE = "MARKBOOK_CSRF_TOKEN"
 BROWSER_HIDDEN = {"web.start"}  # the server is already running when you are in the browser
 
 
@@ -44,15 +47,16 @@ BROWSER_HIDDEN = {"web.start"}  # the server is already running when you are in 
 
 def entry_folder(code: str) -> dict[str, Any] | None:
     """Folder a leaf entry reads from (upload) or writes to (download), if any."""
+    code = markbook.current_code(code)
     uploads = {
-        "studentdetails.import.markbook": (markbook.MARKBOOK_IMPORT_DIR, {".xlsx", ".xlsm"}),
+        "studentsisdata.import.markbook": (markbook.MARKBOOK_IMPORT_DIR, {".xlsx", ".xlsm"}),
         "studenttestdata.import.msforms": (markbook.MSFORMS_IMPORT_DIR, {".xlsx"}),
         "studenttestdata.import.custom": (markbook.CUSTOM_IMPORT_DIR, {".xlsx"}),
     }
     if code in uploads:
         path, extensions = uploads[code]
         return {"mode": "upload", "path": Path(path), "extensions": extensions}
-    prefix = "studentdetails.export."
+    prefix = "studentsisdata.export."
     if code.startswith(prefix) and code[len(prefix):] in markbook.STUDENT_EXPORT_DIRS:
         return {"mode": "download", "path": Path(markbook.STUDENT_EXPORT_DIRS[code[len(prefix):]])}
     if code == "studenttestdata.export.studentandbyquestiontestdata":
@@ -274,6 +278,8 @@ def menu_tree() -> dict[str, Any]:
                 # a switch position: clicking it applies it; "active" marks the current one
                 result["switch"] = True
                 result["active"] = code.endswith(".on") == bool(value)
+        if code == "student.namegame":
+            result["game"] = True  # opens the flashcards in the page; nothing to run
         if code in markbook.MENUS:
             result["children"] = [node(c, l) for c, l in markbook.MENUS[code][1] if c not in BROWSER_HIDDEN]
         else:
@@ -293,11 +299,18 @@ def menu_tree() -> dict[str, Any]:
 def create_app() -> Flask:
     web = Flask(__name__)
     web.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
-    token = secrets.token_urlsafe(24)
+    # inherited by the auto-restarted server, so pages already open keep working
+    token = os.environ.get(TOKEN_VARIABLE) or secrets.token_urlsafe(24)
     router = Router()
     web.extensions["router"] = router
     web.extensions["csrf_token"] = token
     start_lock = threading.Lock()
+    build = secrets.token_hex(8)  # changes on every restart, so open pages know to reload
+
+    @web.after_request
+    def stamp(response):
+        response.headers["X-Markbook-Build"] = build
+        return response
 
     @web.before_request
     def guard():
@@ -371,7 +384,7 @@ def create_app() -> Flask:
     @web.post("/api/run")
     def api_run():
         payload = request.get_json(silent=True) or {}
-        code = str(payload.get("code", ""))
+        code = markbook.current_code(str(payload.get("code", "")))
         if code not in markbook.ACTIONS or code in BROWSER_HIDDEN:
             abort(404, f"Not a runnable entry: {code!r}")
         if not markbook.ACTIVE_TEACHER and code not in markbook.PRE_TEACHER_CODES:
@@ -473,27 +486,81 @@ def create_app() -> Flask:
         return jsonify(name=Path(path).name, sheets=sheets,
                        max_rows=PREVIEW_MAX_ROWS, max_cols=PREVIEW_MAX_COLS)
 
+    # --- name game ---------------------------------------------------------
+
+    def database() -> sqlite3.Connection:
+        if not markbook.ACTIVE_TEACHER:
+            abort(409, "No active teacher selected.")
+        return markbook.ensure_database()
+
+    @web.get("/api/namegame")
+    def api_name_game():
+        connection = database()
+        try:
+            teachers = name_game.teachers(connection)
+            teacher = request.args.get("teacher") or markbook.ACTIVE_TEACHER
+            classes = name_game.classes(connection, teacher)
+            classname = request.args.get("class") or name_game.ALL_CLASSES
+            if classname != name_game.ALL_CLASSES and classname not in classes:
+                classname = name_game.ALL_CLASSES
+            cards, left_out = name_game.students(connection, teacher, classname)
+        finally:
+            connection.close()
+        return jsonify(teacher=teacher, teachers=sorted({*teachers, teacher}), classes=classes,
+                       classname=classname, students=cards, left_out=left_out)
+
+    @web.get("/api/namegame/photo/<int:row_id>")
+    def api_name_game_photo(row_id: int):
+        connection = database()
+        try:
+            row = connection.execute(
+                "SELECT image_data FROM markbook_rows WHERE id=? AND status != 'DELETE'", (row_id,)
+            ).fetchone()
+        finally:
+            connection.close()
+        picture = markbook._normalise_image_bytes(row[0]) if row else None
+        if not markbook._is_valid_image_bytes(picture):
+            abort(404, "No photo.")
+        kind = {b"\x89": "png", b"\xff": "jpeg", b"G": "gif", b"R": "webp"}[picture[:1]]
+        return web.response_class(picture, mimetype=f"image/{kind}", headers={"Cache-Control": "no-store"})
+
     return web
 
 
-def serve(host: str = "127.0.0.1", port: int = 5000) -> None:
-    """Run the web interface (blocks until Ctrl+C)."""
+def serve(host: str = "127.0.0.1", port: int = 5000, reload: bool = False) -> None:
+    """Run the web interface (blocks until Ctrl+C).
+
+    reload restarts the server when a source file changes. It only works when this
+    file is the program being run. Flask's interactive debugger stays off: it lets
+    whoever reaches it run code.
+    """
     markbook.ensure_database().close()
     web = create_app()
     if host not in LOCAL_HOSTS:
         web.config["ALLOW_REMOTE_HOSTS"] = True
         print("WARNING: listening beyond localhost. There is no login; anyone who can reach this port can use it.")
     print(f"Markbook web interface: http://{host}:{port}/  (Ctrl+C to stop)")
-    web.run(host=host, port=port, threaded=True)
+    if reload:
+        os.environ[TOKEN_VARIABLE] = web.extensions["csrf_token"]
+        web.config["TEMPLATES_AUTO_RELOAD"] = True
+        print("DEV mode: the server restarts when the code changes (a running job is lost).")
+    web.run(host=host, port=port, threaded=True, use_reloader=reload, use_debugger=False)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Markbook web interface")
     parser.add_argument("--host", default="127.0.0.1", help="interface to listen on (default: localhost only)")
     parser.add_argument("--port", type=int, default=5000)
+    parser.add_argument("--teacher", help="active teacher (default: from the config file)")
+    parser.add_argument("--reload", action=argparse.BooleanOptionalAction, default=bool(markbook.DEV),
+                        help="restart when the code changes (default: on in DEV mode)")
     args = parser.parse_args(argv)
 
-    serve(args.host, args.port)
+    if args.teacher:
+        if args.teacher not in markbook.VALID_TEACHER_NAMES:
+            parser.error(f"unknown teacher: {args.teacher}")
+        markbook.ACTIVE_TEACHER = args.teacher
+    serve(args.host, args.port, args.reload)
     return 0
 
 

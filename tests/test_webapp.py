@@ -11,7 +11,7 @@ import webapp
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", "MZP")
     monkeypatch.setattr(app, "DB_PATH", tmp_path / "db" / "markbook.db")
-    monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", tmp_path / "StudentDetails" / "Import" / "FromMarkbook")
+    monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", tmp_path / "StudentSISData" / "Import" / "FromMarkbook")
     monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", tmp_path / "msforms")
     monkeypatch.setattr(app, "CUSTOM_IMPORT_DIR", tmp_path / "custom")
     monkeypatch.setattr(app, "TEST_EXPORT_DIR", tmp_path / "test_export")
@@ -45,14 +45,14 @@ def wait_done(client, timeout=3):
 
 def test_menu_tree_mirrors_menus_and_marks_folders(client):
     tree = client.get("/api/menu").get_json()
-    assert [c["code"] for c in tree["children"]] == ["studentdetails", "studenttestdata", "init", "config", "imports.processall"]
+    assert [c["code"] for c in tree["children"]] == ["studentsisdata", "studenttestdata", "config", "imports.processall", "student"]
 
     def find(node, code):
         if node["code"] == code:
             return node
         return next((r for c in node.get("children", []) if (r := find(c, code))), None)
 
-    assert find(tree, "studentdetails.export.currentteacher")["label"] == "Current Teacher (MZP)"
+    assert find(tree, "studentsisdata.export.currentteacher")["label"] == "Current Teacher (MZP)"
     assert find(tree, "studenttestdata.import.msforms")["folder"]["mode"] == "upload"
     assert find(tree, "studenttestdata.export.studentandbyquestiontestdata")["folder"]["mode"] == "download"
     assert find(tree, "config.mode.dev")["label"].startswith("DEV mode [")
@@ -62,7 +62,7 @@ def test_entries_are_locked_until_a_teacher_is_chosen(client, monkeypatch):
     monkeypatch.setattr(app, "ACTIVE_TEACHER", None)
     tree = client.get("/api/menu").get_json()
     locked = {c["code"]: c["locked"] for c in tree["children"]}
-    assert locked == {"studentdetails": True, "studenttestdata": True, "init": False, "config": True, "imports.processall": True}
+    assert locked == {"studentsisdata": True, "studenttestdata": True, "config": False, "imports.processall": True, "student": True}
     assert client.post("/api/run", json={"code": "config.db.init"}, headers=client.csrf).status_code == 409
 
     assert client.post("/api/teacher", json={"teacher": "dfb"}, headers=client.csrf).get_json() == {"teacher": "DFB"}
@@ -155,7 +155,7 @@ def test_upload_rejects_bad_names_types_and_content(client, tmp_path):
     assert client.post("/api/files/studenttestdata.import.msforms", data={}, headers=client.csrf).status_code == 404
     assert post("x.xlsx").status_code == 200
 
-    markbook = client.post("/api/files/studentdetails.import.markbook",
+    markbook = client.post("/api/files/studentsisdata.import.markbook",
                            data={"files": [(io.BytesIO(XLSX), "book.xlsm")]}, headers=client.csrf,
                            content_type="multipart/form-data")
     assert markbook.get_json()["saved"] == ["book.xlsm"]
@@ -196,6 +196,7 @@ def test_start_web_interface_serves_on_chosen_port_and_returns_on_ctrl_c(monkeyp
         raise KeyboardInterrupt
 
     monkeypatch.setattr(webapp, "serve", fake_serve)
+    monkeypatch.setattr(app, "DEV", False)
     monkeypatch.setattr("builtins.input", lambda prompt: "")
     app.start_web_interface()
     monkeypatch.setattr("builtins.input", lambda prompt: "8080")
@@ -207,6 +208,19 @@ def test_start_web_interface_serves_on_chosen_port_and_returns_on_ctrl_c(monkeyp
     monkeypatch.setattr("builtins.input", lambda prompt: "abc")
     with pytest.raises(ValueError, match="Invalid port"):
         app.start_web_interface()
+
+
+def test_dev_mode_starts_an_auto_restarting_server(monkeypatch):
+    commands = []
+    monkeypatch.setattr(app, "DEV", True)
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    monkeypatch.setattr(app.subprocess, "run", lambda command, **kw: commands.append(command))
+    monkeypatch.setattr("builtins.input", lambda prompt: "8081")
+
+    app.start_web_interface()
+
+    assert commands[0][1].endswith("webapp.py")
+    assert commands[0][2:] == ["--port", "8081", "--reload", "--teacher", "DFB"]
 
 
 def make_workbook(path, rows_per_sheet):
@@ -283,7 +297,7 @@ def test_run_imports_the_selected_file_without_asking_for_a_number(client, monke
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "a.xlsx").write_bytes(b"PK")
     (folder / "b.xlsx").write_bytes(b"PK")
-    code = "studentdetails.import.markbook"
+    code = "studentsisdata.import.markbook"
 
     assert client.post("/api/run", json={"code": code}, headers=client.csrf).status_code == 400
     for bad in ("missing.xlsx", "../a.xlsx"):
@@ -369,3 +383,66 @@ def test_every_menu_option_has_a_description(client):
 
     walk(client.get("/api/menu").get_json())
     assert 'id="desc"' in client.get("/").get_data(as_text=True)
+
+
+def test_name_game_filters_students_and_serves_photos(client):
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buffer, format="PNG")
+    connection = app.ensure_database()
+    rows = [  # school_id, class, teacher, forename, photo, status
+        ("1", "10A", "MZP", "Ada", buffer.getvalue(), "CREATE"),
+        ("1", "10B", "MZP", "Ada", buffer.getvalue(), "CREATE"),
+        ("2", "10B", "MZP", "Alan", buffer.getvalue(), "CREATE"),
+        ("3", "10B", "MZP", "Nopic", None, "CREATE"),
+        ("4", "10A", "DFB", "Grace", buffer.getvalue(), "CREATE"),
+        ("5", "10A", "MZP", "Gone", buffer.getvalue(), "DELETE"),
+    ]
+    for number, (school_id, classname, teacher, forename, picture, status) in enumerate(rows, start=2):
+        connection.execute(
+            "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, status, source_workbook, "
+            "source_sheet, source_row, row_data_json, image_data, imported_at) VALUES (?, ?, ?, 'd', ?, 'w', 's', ?, ?, ?, 'now')",
+            (school_id, classname, teacher, status, number, f'{{"Forename": "{forename}", "Surname": "X"}}', picture),
+        )
+    connection.commit()
+    connection.close()
+
+    every = client.get("/api/namegame").get_json()
+    assert every["teacher"] == "MZP" and every["teachers"] == ["DFB", "MZP"] and every["classes"] == ["10A", "10B"]
+    assert sorted((c["forename"], c["classes"]) for c in every["students"]) == [("Ada", "10A, 10B"), ("Alan", "10B")]
+    assert every["left_out"] == 1
+
+    one = client.get("/api/namegame?teacher=MZP&class=10A").get_json()
+    assert [c["forename"] for c in one["students"]] == ["Ada"]
+    other = client.get("/api/namegame?teacher=DFB&class=10B").get_json()  # not DFB's class: all of theirs
+    assert other["classname"] == "*" and [c["forename"] for c in other["students"]] == ["Grace"]
+
+    photo = client.get(f"/api/namegame/photo/{one['students'][0]['photo']}")
+    assert photo.data == buffer.getvalue() and photo.mimetype == "image/png"
+    assert client.get("/api/namegame/photo/999").status_code == 404
+    assert client.get("/api/namegame", headers={"Host": "evil.example"}).status_code == 403
+
+
+def test_every_folder_comes_from_config(monkeypatch, tmp_path):
+    import json
+
+    saved = json.loads(app.CONFIG_PATH.read_text(encoding="utf-8"))["folders"]
+    assert set(saved) == set(app.DEFAULT_FOLDERS)
+    with_folder = {code for code, _ in app.all_menu_codes() if webapp.entry_folder(code)}
+    assert with_folder == set(app.DEFAULT_FOLDERS)
+
+    monkeypatch.setitem(app.CONFIG, "folders", {"studentsisdata.import.markbook": str(tmp_path / "elsewhere")})
+    assert app.configured_folder("studentsisdata.import.markbook") == tmp_path / "elsewhere"
+    assert app.configured_folder("studenttestdata.import.custom").parts[-2:] == ("Import", "FromCustom")
+
+    monkeypatch.setitem(app.CONFIG, "folders", {"studentsisdata.import.markbok": "typo"})
+    with pytest.raises(ValueError, match="markbok"):
+        app.configured_folder("studentsisdata.import.markbook")
+
+
+def test_old_student_details_codes_still_work(client):
+    old = client.get("/api/files/studentdetails.import.markbook")
+    new = client.get("/api/files/studentsisdata.import.markbook")
+    assert old.status_code == 200 and old.get_json() == new.get_json()
+    assert old.headers["X-Markbook-Build"] == new.headers["X-Markbook-Build"]

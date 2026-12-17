@@ -1,5 +1,5 @@
 {
-  "DEV": false,
+  "DEV": true,
   "DEBUG": false,
   "database": "db/markbook.db",
   "default_import_file": "MarkbookIN.xlsx",
@@ -11,5 +11,17 @@
     "MZP"
   ],
   "active_teacher": "MZP",
-  "markbook_database": "db/markbook.db"
+  "markbook_database": "db/markbook.db",
+  "folders": {
+    "studentsisdata.import.markbook": "StudentSISData/Import/FromMarkbook",
+    "studentsisdata.export.allteachers.singlesheet": "StudentSISData/Export/AllTeachers/SingleSheetForAllClasses",
+    "studentsisdata.export.allteachers.sheetperclass": "StudentSISData/Export/AllTeachers/SheetPerClass",
+    "studentsisdata.export.currentteacher.singlesheet": "StudentSISData/Export/CurrentTeacher/SingleSheetForAllClasses",
+    "studentsisdata.export.currentteacher.sheetperclass": "StudentSISData/Export/CurrentTeacher/SheetPerClass",
+    "studenttestdata.import.msforms": "StudentTestData/Import/FromMSForms",
+    "studenttestdata.import.custom": "StudentTestData/Import/FromCustom",
+    "studenttestdata.export.studentandbyquestiontestdata": "StudentTestData/Export/StudentAndTestData",
+    "studenttestdata.export.studentcollated": "StudentTestData/Export/StudentCollated"
+  },
+  "processed_subfolder": "processed"
 }

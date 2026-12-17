@@ -54,19 +54,34 @@
   .node.selected { box-shadow: 0 0 0 3px var(--focus); }
   .node.dropping { box-shadow: 0 0 0 3px var(--ok); background: color-mix(in srgb, var(--ok) 18%, var(--panel)); }
   .node:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  #game { position: fixed; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 9; }
+  #game.open { display: flex; }
+  #game .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #game .bar h2 { margin: 0; font-size: 16px; }
+  #game .bar .spacer { flex: 1; }
+  #game .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; }
+  #gcard { flex: 1; min-height: 0; max-height: 460px; width: min(360px, 90vw); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; cursor: pointer; }
+  #gcard img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
+  #gcard .who { font-size: 30px; font-weight: 700; text-align: center; }
   #desc { padding: 6px 18px; background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; min-height: 32px; }
   #desc b { color: var(--ink); margin-right: 8px; }
-  #dock { display: none; background: var(--panel); border-top: 1px solid var(--line); height: 48vh; }
+  #dock { display: none; background: var(--panel); border-top: 1px solid var(--line); height: 25vh; min-height: 190px; }
   #dock:has(aside.open) { display: flex; }
-  #logpane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 10px 16px; border-left: 1px solid var(--line); }
+  #logpane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 6px 16px; border-left: 1px solid var(--line); }
   @media (max-width: 800px) { #dock { flex-direction: column; } #logpane { border-left: 0; border-top: 1px solid var(--line); } }
   aside { flex: 1 1 0; min-width: 0; min-height: 0; overflow: auto; background: var(--panel); display: none; flex-direction: column; }
   aside.open { display: flex; }
-  aside .head { padding: 14px 16px 8px; border-bottom: 1px solid var(--line); }
+  aside .head { display: flex; align-items: baseline; gap: 8px; padding: 5px 16px; border-bottom: 1px solid var(--line); white-space: nowrap; min-height: 30px; }
+  aside .head > * { overflow: hidden; text-overflow: ellipsis; }
+  aside .head h2 { flex: none; }
   aside .crumb { color: var(--muted); font-size: 12px; }
-  aside h2 { margin: 2px 0 4px; font-size: 17px; }
+  aside h2 { margin: 0; font-size: 14px; }
   aside code { font-size: 12px; background: var(--bg); padding: 2px 6px; border-radius: 4px; }
-  aside .body { padding: 10px 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+  aside .body { padding: 6px 16px 0; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  aside h3 { margin-bottom: 3px; font-size: 11px; }
+  .pick { display: flex; gap: 8px; align-items: stretch; flex-wrap: wrap; }
+  .pick .filepick { flex: 2 1 200px; min-width: 0; }
+  .foot { position: sticky; bottom: 0; margin-top: auto; background: var(--panel); padding-bottom: 6px; display: flex; flex-direction: column; gap: 6px; }
   .btn { background: var(--focus); color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
   @media (prefers-color-scheme: dark) { .btn { color: #0b1020; } }
   .btn.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 500; }
@@ -77,7 +92,7 @@
   h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
   .empty { color: var(--muted); font-size: 13px; }
   pre#out { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; flex: 1; min-height: 0; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.45 ui-monospace, monospace; }
-  .prompt { display: none; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--focus); border-radius: 8px; }
+  .prompt { display: none; flex-direction: column; gap: 4px; padding: 6px 8px; max-height: 14vh; overflow: auto; border: 1px solid var(--focus); border-radius: 8px; }
   .prompt.show { display: flex; }
   .prompt .q { font-weight: 600; white-space: pre-wrap; }
   .prompt input { flex: 1; }
@@ -85,10 +100,11 @@
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 80vw; }
   #toast.show { opacity: 1; }
   #toast.err { background: var(--err); color: #fff; }
-  .runbar { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); flex-wrap: wrap; }
-  .newfile { margin-top: 8px; }
+  .runbar { padding-top: 6px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .foot .btn { padding: 4px 12px; }
+  .newfile { flex: 1 1 200px; }
   .newfile input { flex: 1; min-width: 0; }
-  aside .drop { padding: 12px; margin-bottom: 8px; }
+  aside .drop { flex: 1 1 160px; padding: 6px 10px; font-size: 12px; display: flex; align-items: center; justify-content: center; }
   .btn.small { padding: 4px 10px; font-size: 13px; }
   .ts-wrapper { font-size: 13px; }
   .ts-control, .ts-dropdown, .ts-control input { background: var(--panel); color: var(--ink); border-color: var(--line); }
@@ -131,6 +147,18 @@
   <section id="logpane" aria-label="Output"><h3>Output</h3><pre id="out"></pre></section>
 </div>
 <footer id="desc"></footer>
+<div id="game" role="dialog" aria-modal="true" aria-label="Student Name Game">
+  <div class="bar"><h2>Student Name Game</h2>
+    <label>Teacher <select id="gteacher"></select></label>
+    <label>Class <select id="gclass"></select></label>
+    <label><input type="checkbox" id="gboth"> Show name with photo</label>
+    <span class="empty" id="gcount"></span><span class="spacer"></span>
+    <button class="btn secondary" id="gclose">Close (Esc)</button></div>
+  <div class="stage">
+    <button id="gcard" aria-live="polite" title="Flip the card (Space)"></button>
+    <div class="row"><button class="btn secondary" id="gflip">Flip</button><button class="btn" id="gnext">Next</button><button class="btn" id="grandom">Random</button></div>
+  </div>
+</div>
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Workbook preview">
   <div class="card"><div class="bar"><h2 id="vtitle"></h2><a class="btn secondary" id="vdl" download>Download</a><button class="btn secondary" id="vclose">Close (Esc)</button></div>
   <div class="tabs" id="vtabs"></div><div class="grid" id="vgrid"></div><div class="note" id="vnote"></div></div>
@@ -145,11 +173,16 @@ let job = {id: null, offset: 0, running: false}, pollTimer = null;
 const nodeEls = new Map();
 const $ = (s, r = document) => r.querySelector(s);
 
+let build = null;
 async function api(path, opts = {}) {
   const init = {method: opts.method || 'GET', headers: {'X-CSRF-Token': CSRF}};
   if (opts.json !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.json); }
   if (opts.form) init.body = opts.form;
   const res = await fetch(path, init);
+  // The server restarted since this page loaded: its menu and codes may have changed.
+  const now = res.headers.get('X-Markbook-Build');
+  if (build && now && now !== build) { location.reload(); return new Promise(() => {}); }
+  build = build || now;
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
   if (!res.ok) throw new Error(data?.error || res.statusText);
   return data;
@@ -257,6 +290,7 @@ function activate(code) {
     else { n.parent.children.forEach(s => collapse(s)); expanded.add(code); }
     render(); return;
   }
+  if (n.game) { selected = code; render(); $('#panel').className = ''; openGame(); return; }
   selected = code; render(); openPanel(n);
   if (n.switch && !n.active) runEntry(code);
 }
@@ -266,31 +300,32 @@ function collapse(n) { expanded.delete(n.code); (n.children || []).forEach(colla
 async function openPanel(n, select) {
   const panel = $('#panel'); panel.className = 'open';
   const crumb = pathOf(n).slice(0, -1).map(esc).join(' › ');
-  const isInit = n.code === 'init.teacher';
+  const isInit = n.code === 'config.init.teacher';
   const mode = n.folder?.mode;
   panel.innerHTML = `
-    <div class="head"><div class="crumb">${crumb}</div><h2>${esc(n.label)}</h2><code>${esc(n.code)}</code></div>
+    <div class="head" title="${esc(n.code)}"><span class="crumb">${crumb} ›</span><h2>${esc(n.label)}</h2><code>${esc(n.code)}</code></div>
     <div class="body">
-      ${isInit ? `<section><h3>Set active teacher</h3><div class="teachers" id="teachers"></div></section>` : ''}
+      ${isInit ? `<section><h3>Set active teacher</h3><div class="teachers" id="teachers"></div></section>
+      <div class="foot"><div class="row runbar"><button class="btn secondary" id="cancel">Cancel</button></div></div>` : ''}
       ${n.folder ? `<section><h3>${mode === 'upload' ? 'File to import' : 'File to export to'} <span class="empty">· ${esc(n.folder.path)}</span></h3>
-        ${mode === 'upload' ? `<div class="drop" id="drop" tabindex="0">Drop Excel files here, or click to choose<input id="pick" type="file" multiple hidden accept=".xlsx,.xlsm"></div>` : ''}
+        <div class="pick">${mode === 'upload' ? `<div class="drop" id="drop" tabindex="0">Drop files or click to choose<input id="pick" type="file" multiple hidden accept=".xlsx,.xlsm"></div>` : ''}
         <div class="filepick"><select id="files"></select></div>
-        ${mode === 'download' ? `<div class="row newfile"><input type="text" id="newname" placeholder="New file name" aria-label="New file name" autocomplete="off"><button class="btn secondary" id="newfile">New file</button></div>` : ''}
+        ${mode === 'download' ? `<div class="row newfile"><input type="text" id="newname" placeholder="New file name" aria-label="New file name" autocomplete="off"><button class="btn secondary" id="newfile">New file</button></div>` : ''}</div>
       </section>` : ''}
-      ${isInit ? '' : `<div class="prompt" id="prompt"><div class="q" id="q"></div><div class="row"><input type="text" id="answer" autocomplete="off"><button class="btn" id="send">Send</button></div></div>
-      <div class="row runbar"><button class="btn" id="run">Run</button><button class="btn secondary" id="cancel" disabled>Cancel</button>
+      ${isInit ? '' : `<div class="foot"><div class="prompt" id="prompt"><div class="q" id="q"></div><div class="row"><input type="text" id="answer" autocomplete="off"><button class="btn" id="send">Send</button></div></div>
+      <div class="row runbar"><button class="btn" id="run">Run</button><button class="btn secondary" id="cancel" title="Close this pane, stopping this entry if it is running">Cancel</button>
         ${n.folder ? '<button class="btn secondary" id="fopen" disabled>Open selected</button>' : ''}
-        <span class="empty" id="runstate"></span></div>`}
+        <span class="empty" id="runstate"></span></div></div>`}
     </div>`;
   if (fileSel) { try { fileSel.destroy(); } catch (_) {} fileSel = null; }
   $('#out').textContent = job.code === n.code ? job.text || '' : '';
+  $('#cancel').onclick = closePanel;
   if (isInit) {
     $('#teachers').innerHTML = state.teachers.map(t =>
       `<button class="btn ${t === state.teacher ? '' : 'secondary'}" data-t="${esc(t)}">${esc(t)}</button>`).join('');
     $('#teachers').onclick = e => e.target.dataset.t && setTeacher(e.target.dataset.t);
   } else {
     $('#run').onclick = () => runEntry(n.code);
-    $('#cancel').onclick = () => api('/api/job/cancel', {method: 'POST', json: {}});
     $('#send').onclick = sendAnswer;
     $('#answer').onkeydown = e => { if (e.key === 'Enter') sendAnswer(); };
     syncJobUI();
@@ -310,6 +345,17 @@ async function openPanel(n, select) {
   }
   fileSel_keep = select || (job.running && job.code === n.code ? job.file || '' : '');
   if (n.folder) refreshFiles(n);
+}
+
+// Cancel: stop this entry's job, if it has one, and put the bottom pane away.
+async function closePanel() {
+  if (job.running && job.code === selected) {
+    try { await api('/api/job/cancel', {method: 'POST', json: {}}); toast('Cancelled.'); poll(); }
+    catch (e) { toast(e.message, true); return; }
+  }
+  if (fileSel) { try { fileSel.destroy(); } catch (_) {} fileSel = null; }
+  const panel = $('#panel'); panel.className = ''; panel.innerHTML = '';
+  selected = null; render();
 }
 
 let fileSel = null, fileSel_keep = '';
@@ -433,7 +479,7 @@ function syncJobUI() {
   const run = $('#run'); if (!run) return;
   const mine = job.code === selected;
   const needsFile = !!byCode(tree, selected)?.folder && !selectedFile();
-  run.disabled = job.running || needsFile; $('#cancel').disabled = !(job.running && mine);
+  run.disabled = job.running || needsFile;
   $('#runstate').textContent = job.running ? (mine ? 'Running…' : 'Another entry is running') : needsFile ? 'Select a file to run' : '';
 }
 function syncGoto() {
@@ -478,10 +524,57 @@ async function loadAll() {
   $('#teacher').innerHTML = (state.teacher ? '' : '<option value="">— choose —</option>') +
     state.teachers.map(t => `<option ${t === state.teacher ? 'selected' : ''}>${esc(t)}</option>`).join('');
   $('#devflag').className = 'flag' + (state.dev ? ' on' : ''); $('#debugflag').className = 'flag' + (state.debug ? ' on' : '');
-  if (!state.teacher) expanded.add('init');
+  if (!state.teacher) { expanded.add('config'); expanded.add('config.init'); }
   render();
 }
 $('#teacher').onchange = e => e.target.value && setTeacher(e.target.value);
+
+// ---- name game ----------------------------------------------------------
+let cards = [], cardAt = 0, showName = false;
+async function openGame() { $('#game').classList.add('open'); await loadCards(); $('#gnext').focus(); }
+const closeGame = () => $('#game').classList.remove('open');
+async function loadCards(teacher = '', classname = '*') {
+  try {
+    const d = await api('/api/namegame?' + new URLSearchParams({teacher, class: classname}));
+    const option = (value, label, chosen) => `<option value="${esc(value)}" ${value === chosen ? 'selected' : ''}>${esc(label)}</option>`;
+    $('#gteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
+    $('#gclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
+    cards = d.students; cardAt = 0; showName = false;
+    $('#gcount').dataset.out = d.left_out ? ` · ${d.left_out} without a photo or name left out` : '';
+    showCard();
+  } catch (e) { toast(e.message, true); }
+}
+function showCard() {
+  const c = cards[cardAt], card = $('#gcard'), both = $('#gboth').checked;
+  ['#gnext', '#grandom'].forEach(id => $(id).disabled = !c);
+  $('#gflip').disabled = !c || both;
+  $('#gcount').textContent = (c ? `${cardAt + 1} of ${cards.length}` : 'No students with photos') + ($('#gcount').dataset.out || '');
+  if (!c) card.innerHTML = '<span class="empty">Nothing to show for these filters.</span>';
+  else {
+    const name = `<div class="who">${esc(c.forename)} ${esc(c.surname)}</div><div class="empty">${esc(c.classes)}</div>`;
+    const photo = `<img src="/api/namegame/photo/${c.photo}" alt="${both ? 'Student photo' : 'Photo: who is this?'}">`;
+    card.innerHTML = both ? photo + name : showName ? name : photo;
+  }
+}
+function flipCard() { if (cards.length && !$('#gboth').checked) { showName = !showName; showCard(); } }
+function nextCard() { if (cards.length) { cardAt = (cardAt + 1) % cards.length; showName = false; showCard(); } }
+function randomCard() {
+  if (!cards.length) return;
+  if (cards.length > 1) cardAt = (cardAt + 1 + Math.floor(Math.random() * (cards.length - 1))) % cards.length;  // never the same one again
+  showName = false; showCard();
+}
+$('#gcard').onclick = flipCard; $('#gflip').onclick = flipCard; $('#gnext').onclick = nextCard; $('#grandom').onclick = randomCard;
+$('#gclose').onclick = closeGame;
+$('#gboth').onchange = () => { showName = false; showCard(); };
+$('#gteacher').onchange = e => loadCards(e.target.value);
+$('#gclass').onchange = e => loadCards($('#gteacher').value, e.target.value);
+window.addEventListener('keydown', e => {
+  if (!$('#game').classList.contains('open') || e.target.tagName === 'SELECT') return;
+  if (e.key === 'Escape') closeGame();
+  else if (e.key === 'ArrowRight') nextCard();
+  else if (e.key.toLowerCase() === 'r') randomCard();
+  else if (e.key === ' ' && !['BUTTON', 'INPUT'].includes(e.target.tagName)) { e.preventDefault(); flipCard(); }  // those handle Space themselves
+});
 
 // Dropping a file anywhere else must not make the browser open it.
 window.addEventListener('dragover', e => e.preventDefault());
