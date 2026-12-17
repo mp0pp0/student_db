@@ -666,7 +666,7 @@ def serve(host: str = "127.0.0.1", port: int = 5000, reload: bool = False) -> No
     if reload:
         os.environ[TOKEN_VARIABLE] = web.extensions["csrf_token"]
         web.config["TEMPLATES_AUTO_RELOAD"] = True
-        print("DEV mode: the server restarts when the code changes (a running job is lost).")
+        print("Auto-restart is on: the server restarts when the code changes (a running job is lost).")
     web.run(host=host, port=port, threaded=True, use_reloader=reload, use_debugger=False)
 
 
@@ -675,8 +675,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="interface to listen on (default: localhost only)")
     parser.add_argument("--port", type=int, default=5000)
     parser.add_argument("--teacher", help="active teacher (default: from the config file)")
-    parser.add_argument("--reload", action=argparse.BooleanOptionalAction, default=bool(markbook.DEV),
-                        help="restart when the code changes (default: on in DEV mode)")
+    parser.add_argument("--reload", action=argparse.BooleanOptionalAction, default=markbook.AUTO_RELOAD,
+                        help="restart when the code changes (default: AUTO_RELOAD in the config, on)")
     args = parser.parse_args(argv)
 
     if args.teacher:

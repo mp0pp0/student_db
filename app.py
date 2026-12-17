@@ -63,6 +63,11 @@ if not isinstance(DEV, bool):
 DEBUG = CONFIG.get("DEBUG", False)
 if not isinstance(DEBUG, bool):
     raise ValueError("Configuration value 'DEBUG' must be a boolean")
+# Restart the web server when a source file changes. Independent of DEV, which also
+# controls whether imported files are moved.
+AUTO_RELOAD = CONFIG.get("AUTO_RELOAD", True)
+if not isinstance(AUTO_RELOAD, bool):
+    raise ValueError("Configuration value 'AUTO_RELOAD' must be a boolean")
 
 VALID_TEACHER_NAMES = CONFIG.get("teacher_names", [])
 if not isinstance(VALID_TEACHER_NAMES, list) or not all(
@@ -2094,7 +2099,7 @@ def start_web_interface() -> None:
     if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
         raise ValueError(f"Invalid port: {port_text}")
     try:
-        if DEV:
+        if AUTO_RELOAD:
             # Auto-restart re-runs the program it is in; run the web app on its own
             # so a restart brings back the server, not this menu.
             command = [sys.executable, str(APP_DIR / "webapp.py"), "--port", port_text, "--reload"]

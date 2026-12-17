@@ -196,7 +196,7 @@ def test_start_web_interface_serves_on_chosen_port_and_returns_on_ctrl_c(monkeyp
         raise KeyboardInterrupt
 
     monkeypatch.setattr(webapp, "serve", fake_serve)
-    monkeypatch.setattr(app, "DEV", False)
+    monkeypatch.setattr(app, "AUTO_RELOAD", False)
     monkeypatch.setattr("builtins.input", lambda prompt: "")
     app.start_web_interface()
     monkeypatch.setattr("builtins.input", lambda prompt: "8080")
@@ -210,9 +210,9 @@ def test_start_web_interface_serves_on_chosen_port_and_returns_on_ctrl_c(monkeyp
         app.start_web_interface()
 
 
-def test_dev_mode_starts_an_auto_restarting_server(monkeypatch):
+def test_auto_reload_starts_an_auto_restarting_server(monkeypatch):
     commands = []
-    monkeypatch.setattr(app, "DEV", True)
+    monkeypatch.setattr(app, "AUTO_RELOAD", True)
     monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
     monkeypatch.setattr(app.subprocess, "run", lambda command, **kw: commands.append(command))
     monkeypatch.setattr("builtins.input", lambda prompt: "8081")

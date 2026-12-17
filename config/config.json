@@ -1,6 +1,7 @@
 {
   "DEV": false,
   "DEBUG": false,
+  "AUTO_RELOAD": true,
   "database": "db/markbook.db",
   "default_import_file": "MarkbookIN.xlsx",
   "default_export_file": "ExportedMarkbook.xlsx",
