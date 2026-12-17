@@ -30,7 +30,7 @@ from openpyxl import load_workbook
 from werkzeug.security import safe_join
 
 import app as markbook
-from modules import name_game
+from modules import name_game, observations, report
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
@@ -53,6 +53,9 @@ def entry_folder(code: str) -> dict[str, Any] | None:
         "studenttestdata.import.msforms": (markbook.MSFORMS_IMPORT_DIR, {".xlsx"}),
         "studenttestdata.import.custom": (markbook.CUSTOM_IMPORT_DIR, {".xlsx"}),
     }
+    if code == "config.db.restore":
+        folder = markbook.configured_folder("config.db.exportzip")
+        return {"mode": "upload", "path": folder, "extensions": {".zip"}, "heading": "Backup to restore"}
     if code in uploads:
         path, extensions = uploads[code]
         return {"mode": "upload", "path": Path(path), "extensions": extensions}
@@ -61,6 +64,8 @@ def entry_folder(code: str) -> dict[str, Any] | None:
         return {"mode": "download", "path": Path(markbook.STUDENT_EXPORT_DIRS[code[len(prefix):]])}
     if code == "studenttestdata.export.studentandbyquestiontestdata":
         return {"mode": "download", "path": Path(markbook.TEST_EXPORT_DIR)}
+    if code == "studenttestdata.export.testtemplate":
+        return {"mode": "download", "path": markbook.configured_folder(code)}
     if code == "studenttestdata.export.studentcollated":
         return {"mode": "download", "path": Path(markbook.COLLATED_EXPORT_DIR)}
     return None
@@ -148,10 +153,11 @@ def list_folder(folder: Path, extensions: set[str] | None = None) -> list[dict[s
 # ---------------------------------------------------------------------------
 
 class Job:
-    def __init__(self, code: str, file: Path | None = None) -> None:
+    def __init__(self, code: str, file: Path | None = None, options: dict[str, str] | None = None) -> None:
         self.id = secrets.token_hex(6)
         self.code = code
         self.file = file
+        self.options = options
         self.output = ""
         self.prompt: str | None = None
         self.running = True
@@ -246,7 +252,7 @@ def run_job(router: Router, job: Job) -> None:
     try:
         if job.file:
             job.write(f"File: {display_path(job.file)}\n")
-        markbook.run_entry(job.code, job.file)
+        markbook.run_entry(job.code, job.file, job.options)
         job.write("\nDone.\n")
     except EOFError:
         job.write("\nCancelled.\n")
@@ -280,12 +286,22 @@ def menu_tree() -> dict[str, Any]:
                 result["active"] = code.endswith(".on") == bool(value)
         if code == "student.namegame":
             result["game"] = True  # opens the flashcards in the page; nothing to run
+        if code == "student.observations":
+            result["observe"] = True  # opens the observations form
+        if code == "student.report":
+            result["report"] = True
+        if code == "studenttestdata.export.testtemplate":
+            result["testform"] = True  # asks for a class and a test name before running
         if code in markbook.MENUS:
             result["children"] = [node(c, l) for c, l in markbook.MENUS[code][1] if c not in BROWSER_HIDDEN]
         else:
             folder = entry_folder(code)
             if folder:
-                result["folder"] = {"mode": folder["mode"], "path": display_path(folder["path"])}
+                result["folder"] = {
+                    "mode": folder["mode"], "path": display_path(folder["path"]),
+                    "accept": ",".join(sorted(folder.get("extensions", {".xlsx"}))),
+                    "heading": folder.get("heading") or ("File to import" if folder["mode"] == "upload" else "File to export to"),
+                }
         return result
 
     return {
@@ -345,6 +361,19 @@ def create_app() -> Flask:
             debug=markbook.DEBUG,
         )
 
+    @web.get("/api/classes")
+    def api_classes():
+        """The active teacher's classes, for the drop-down on the test sheet form."""
+        if not markbook.ACTIVE_TEACHER or not markbook.DB_PATH.exists():
+            return jsonify(classes=[])
+        connection = sqlite3.connect(markbook.DB_PATH)
+        try:
+            return jsonify(classes=name_game.classes(connection, markbook.ACTIVE_TEACHER))
+        except sqlite3.OperationalError:  # no student table yet
+            return jsonify(classes=[])
+        finally:
+            connection.close()
+
     @web.post("/api/teacher")
     def api_teacher():
         if router.job and router.job.running:
@@ -394,7 +423,11 @@ def create_app() -> Flask:
             if router.job and router.job.running:
                 abort(409, "Another job is still running.")
             router.install()
-            job = Job(code, target)
+            raw_options = payload.get("options")
+            options = {
+                key: str(raw_options.get(key) or "").strip()[:100] for key in ("classname", "title")
+            } if isinstance(raw_options, dict) else None
+            job = Job(code, target, options)
             job.thread = threading.Thread(target=run_job, args=(router, job), daemon=True)
             router.job = job
             job.thread.start()
@@ -457,7 +490,7 @@ def create_app() -> Flask:
             try:
                 name = clean_upload_name(upload.filename, folder["extensions"])
                 if upload.stream.read(4) != b"PK\x03\x04":  # .xlsx/.xlsm are zip files
-                    raise ValueError(f"Not a valid Excel workbook: {name}")
+                    raise ValueError(f"Not a valid {Path(name).suffix.lower()} file: {name}")
                 upload.stream.seek(0)
                 folder["path"].mkdir(parents=True, exist_ok=True)
                 target = unique_path(folder["path"], name)
@@ -493,21 +526,25 @@ def create_app() -> Flask:
             abort(409, "No active teacher selected.")
         return markbook.ensure_database()
 
+    def roster(connection: sqlite3.Connection, require_photo: bool = True) -> dict[str, Any]:
+        """The students for the teacher and class asked for, with the choices for both filters."""
+        teachers = name_game.teachers(connection)
+        teacher = request.args.get("teacher") or markbook.ACTIVE_TEACHER
+        classes = name_game.classes(connection, teacher)
+        classname = request.args.get("class") or name_game.ALL_CLASSES
+        if classname != name_game.ALL_CLASSES and classname not in classes:
+            classname = name_game.ALL_CLASSES
+        cards, left_out = name_game.students(connection, teacher, classname, require_photo)
+        return {"teacher": teacher, "teachers": sorted({*teachers, teacher}), "classes": classes,
+                "classname": classname, "students": cards, "left_out": left_out}
+
     @web.get("/api/namegame")
     def api_name_game():
         connection = database()
         try:
-            teachers = name_game.teachers(connection)
-            teacher = request.args.get("teacher") or markbook.ACTIVE_TEACHER
-            classes = name_game.classes(connection, teacher)
-            classname = request.args.get("class") or name_game.ALL_CLASSES
-            if classname != name_game.ALL_CLASSES and classname not in classes:
-                classname = name_game.ALL_CLASSES
-            cards, left_out = name_game.students(connection, teacher, classname)
+            return jsonify(roster(connection))
         finally:
             connection.close()
-        return jsonify(teacher=teacher, teachers=sorted({*teachers, teacher}), classes=classes,
-                       classname=classname, students=cards, left_out=left_out)
 
     @web.get("/api/namegame/photo/<int:row_id>")
     def api_name_game_photo(row_id: int):
@@ -523,6 +560,92 @@ def create_app() -> Flask:
             abort(404, "No photo.")
         kind = {b"\x89": "png", b"\xff": "jpeg", b"G": "gif", b"R": "webp"}[picture[:1]]
         return web.response_class(picture, mimetype=f"image/{kind}", headers={"Cache-Control": "no-store"})
+
+    # --- observations ------------------------------------------------------
+
+    @web.get("/api/observations")
+    def api_observations():
+        connection = database()
+        try:
+            data = roster(connection, require_photo=False)
+            done = observations.observed(connection, data["teacher"])
+        finally:
+            connection.close()
+        for student in data["students"]:
+            student["observed"] = student["school_id"] in done
+        data["items"] = [{"key": k, "title": t, "text": d} for k, t, d in observations.ITEMS]
+        return jsonify(data)
+
+    def check_student(connection: sqlite3.Connection, school_id: str, teacher: str) -> None:
+        cards, _ = name_game.students(connection, teacher, require_photo=False)
+        if school_id not in {card["school_id"] for card in cards}:
+            abort(404, "No such student for this teacher.")
+
+    @web.get("/api/observations/<school_id>")
+    def api_observation(school_id: str):
+        teacher = request.args.get("teacher") or markbook.ACTIVE_TEACHER
+        connection = database()
+        try:
+            check_student(connection, school_id, teacher)
+            return jsonify(observations.latest(connection, school_id, teacher))
+        finally:
+            connection.close()
+
+    @web.post("/api/observations/<school_id>")
+    def api_save_observation(school_id: str):
+        payload = request.get_json(silent=True) or {}
+        connection = database()
+        try:
+            teacher = str(payload.get("teacher") or markbook.ACTIVE_TEACHER)
+            check_student(connection, school_id, teacher)
+            try:
+                observations.save(connection, school_id, teacher, payload.get("comments", ""), payload.get("ratings", {}))
+            except ValueError as exc:
+                abort(400, str(exc))
+            return jsonify(observations.latest(connection, school_id, teacher))
+        finally:
+            connection.close()
+
+    # --- student report ----------------------------------------------------
+
+    @web.get("/api/report/<school_id>")
+    def api_report(school_id: str):
+        teacher = request.args.get("teacher") or markbook.ACTIVE_TEACHER
+        connection = database()
+        try:
+            check_student(connection, school_id, teacher)
+            markbook.ensure_msforms_schema(connection)
+            cards, _ = name_game.students(connection, teacher, require_photo=False)
+            student = next(card for card in cards if card["school_id"] == school_id)
+            classmates = {
+                card["school_id"] for classname in student["classes"].split(", ")
+                for card in name_game.students(connection, teacher, classname, require_photo=False)[0]
+            }
+            return jsonify(
+                tests=report.test_results(connection, school_id, classmates),
+                observations=report.observation_history(connection, school_id, teacher),
+                comments=observations.comment_history(connection, school_id, teacher),
+                items=[{"key": k, "title": t} for k, t, _ in observations.ITEMS],
+            )
+        finally:
+            connection.close()
+
+    @web.post("/api/observations/<school_id>/comment/<int:comment_id>")
+    def api_edit_comment(school_id: str, comment_id: int):
+        payload = request.get_json(silent=True) or {}
+        connection = database()
+        try:
+            teacher = str(payload.get("teacher") or markbook.ACTIVE_TEACHER)
+            check_student(connection, school_id, teacher)
+            try:
+                observations.edit_comment(connection, school_id, teacher, comment_id, payload.get("text"))
+            except ValueError as exc:
+                abort(400, str(exc))
+            except LookupError as exc:
+                abort(404, str(exc))
+            return jsonify(history=observations.comment_history(connection, school_id, teacher))
+        finally:
+            connection.close()
 
     return web
 

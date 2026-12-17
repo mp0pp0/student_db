@@ -206,6 +206,15 @@ Tracked migrations include adding:
 
 Existing missing columns are detected through `PRAGMA table_info()` and added with `ALTER TABLE`.
 
+`Test.taken_on` (ISO date the test was sat) is filled in by imports and may be NULL; the student report orders tests by it.
+
+## student_observations
+
+Teacher observations, created on first use (`modules/observations.py`). One row per save; the latest row per student and teacher holds the current ratings. `comments` is only the text added at that save, so the history is all rows' comments with `recorded_at`. Not removed by clearing or re-importing markbook rows.
+
+- `id`, `school_id` (the student), `teacher`, `recorded_at` (ISO 8601, UTC), `comments`
+- Percentages 0-100, NULL when not rated: `listen_actively`, `participate`, `show_respect`, `take_responsibility`, `work_independently`, `persevere`, `stay_organised`, `respond_to_feedback`, `peer_interaction`
+
 ## Data Timestamp Format
 
 Application timestamps are stored as ISO 8601 text strings, for example:

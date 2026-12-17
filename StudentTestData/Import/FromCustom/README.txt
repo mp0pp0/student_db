@@ -9,6 +9,7 @@ Required headings:
 Optional headings:
 - school_id
 - classname
+- Date (the day the test was sat, as an Excel date; used by the student report)
 
 For each question, use the three matching headings:
 - Question 1 label, Question 1 mark, Question 1 max mark

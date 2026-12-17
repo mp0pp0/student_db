@@ -11,6 +11,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.drawing.image import Image as XLImage
 
 import app
+from modules import observations
 from modules.change_tracking import ensure_tracking_schema, import_spreadsheet
 
 
@@ -30,6 +31,9 @@ def isolated_app(tmp_path, monkeypatch):
     class_export_path = tmp_path / "classes.xlsx"
 
     monkeypatch.setattr(app, "DB_PATH", db_path)
+    # backups made before deleting must not land in the real Backups folder
+    monkeypatch.setitem(app.CONFIG, "folders", {**app.CONFIG.get("folders", {}), "config.db.exportzip": str(tmp_path / "backups"),
+                                                "studenttestdata.export.testtemplate": str(tmp_path / "sheets")})
     monkeypatch.setattr(app, "ACTIVE_TEACHER", None)  # isolate from config's active_teacher
     monkeypatch.setattr(app, "MARKBOOK_IMPORT_DIR", markbook_dir)
     monkeypatch.setattr(app, "MSFORMS_IMPORT_DIR", msforms_dir)
@@ -498,10 +502,10 @@ def test_purge_menu_requires_confirmation(isolated_app, monkeypatch, capsys):
     connection.close()
 
     monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
-    answers = iter(["7", "n", "q"])
+    answers = iter(["config.db.purgedeleted", "n", "q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
-    app.config_menu()
+    app.run_menu("config.db")
 
     connection = sqlite3.connect(isolated_app["db"])
     remaining = connection.execute("SELECT COUNT(*) FROM markbook_rows").fetchone()[0]
@@ -551,10 +555,10 @@ def test_reset_status_menu_requires_confirmation(isolated_app, monkeypatch, caps
     connection.close()
 
     monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
-    answers = iter(["8", "n", "q"])
+    answers = iter(["config.db.migrateupdates", "n", "q"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
-    app.config_menu()
+    app.run_menu("config.db")
 
     connection = sqlite3.connect(isolated_app["db"])
     status = connection.execute("SELECT status FROM markbook_rows").fetchone()[0]
@@ -925,3 +929,204 @@ def test_move_to_processed_never_overwrites_and_respects_dev(monkeypatch, tmp_pa
     (tmp_path / "b.xlsx").write_bytes(b"x")
     app.move_to_processed(tmp_path / "b.xlsx")
     assert (tmp_path / "b.xlsx").is_file()
+
+
+def _add_rows(db, rows):
+    connection = sqlite3.connect(db)
+    connection.executemany(
+        "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, status, source_workbook, "
+        "source_sheet, source_row, row_data_json, imported_at) VALUES (?, ?, ?, 'd', 'CREATE', 'w', ?, ?, '{}', 'now')",
+        [(school_id, classname, teacher, classname, number) for number, (school_id, classname, teacher) in enumerate(rows, 2)],
+    )
+    connection.commit()
+    connection.close()
+
+
+def _count(db):
+    connection = sqlite3.connect(db)
+    try:
+        return connection.execute("SELECT COUNT(*) FROM markbook_rows").fetchone()[0]
+    finally:
+        connection.close()
+
+
+def test_clear_class_and_clear_all_ask_first(isolated_app, monkeypatch):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    _add_rows(isolated_app["db"], [("1", "10A", "DFB"), ("2", "10B", "DFB"), ("3", "10A", "MZP")])
+
+    def run(code, *answers):
+        replies = iter(answers)
+        monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+        app.run_entry(code)
+        return _count(isolated_app["db"])
+
+    assert run("config.db.clearclass", "1", "n") == 3
+    assert run("config.db.clearclass", "q") == 3
+    assert run("config.db.clearclass", "1", "y") == 2  # DFB's 10A only; MZP's 10A stays
+    assert run("config.db.clear", "n") == 2
+    assert run("config.db.clear", "y") == 0
+
+
+def test_export_zip_holds_the_database_and_a_csv_per_table(isolated_app, monkeypatch, tmp_path):
+    import csv
+    import zipfile
+
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    monkeypatch.setitem(app.CONFIG, "folders", {"config.db.exportzip": str(tmp_path / "backups")})
+    _add_rows(isolated_app["db"], [("1", "=10A", "DFB")])
+
+    app.run_entry("config.db.exportzip")
+    app.run_entry("config.db.exportzip")
+
+    archives = sorted((tmp_path / "backups").glob("*.zip"))
+    assert len(archives) == 2  # never overwritten
+    with zipfile.ZipFile(archives[0]) as archive:
+        assert Path(isolated_app["db"]).name in archive.namelist()
+        rows = list(csv.DictReader(archive.read("csv/markbook_rows.csv").decode("utf-8-sig").splitlines()))
+        archive.extract(Path(isolated_app["db"]).name, tmp_path / "out")
+    assert rows[0]["school_id"] == "1" and rows[0]["classname"] == "'=10A"
+    assert _count(tmp_path / "out" / Path(isolated_app["db"]).name) == 1
+
+
+def _answers(monkeypatch, *answers):
+    replies = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+
+
+def _sql(db, statement):
+    connection = sqlite3.connect(db)
+    try:
+        rows = connection.execute(statement).fetchall()
+        connection.commit()
+        return rows
+    finally:
+        connection.close()
+
+
+def _add_test_and_observation(db):
+    connection = sqlite3.connect(db)
+    app.ensure_msforms_schema(connection)
+    observations.ensure_table(connection)
+    connection.executescript(
+        "INSERT INTO Student VALUES ('1');"
+        "INSERT INTO Test VALUES (1, 'Algebra', '2026-12-01');"
+        "INSERT INTO TestQuestion VALUES (1, 1, 'Q1', 1, 5);"
+        "INSERT INTO TestQuestionMark VALUES ('1', 1, 4, 'x');"
+        "INSERT INTO student_observations (school_id, teacher, recorded_at) VALUES ('1', 'DFB', 'now');"
+    )
+    connection.commit()
+    connection.close()
+
+
+def test_clearing_backs_up_first_and_restore_brings_it_back(isolated_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    db = isolated_app["db"]
+    _add_rows(db, [("1", "10A", "DFB"), ("2", "10B", "DFB")])
+
+    _answers(monkeypatch, "y")
+    app.run_entry("config.db.clear")
+    assert _count(db) == 0
+    (archive,) = (tmp_path / "backups").glob("markbook_auto_clearall_*.zip")
+
+    _answers(monkeypatch, "n")
+    app.run_entry("config.db.restore", archive)
+    assert _count(db) == 0
+
+    _answers(monkeypatch, "1", "y")  # from the command line: pick from the list
+    app.run_entry("config.db.restore")
+    assert _count(db) == 2
+
+
+def test_restore_rejects_a_zip_without_a_database(isolated_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    _add_rows(isolated_app["db"], [("1", "10A", "DFB")])
+    bad = tmp_path / "bad.zip"
+    bad.write_bytes(b"not a zip")
+    with pytest.raises(ValueError):
+        app.run_entry("config.db.restore", bad)
+    assert _count(isolated_app["db"]) == 1
+
+
+def test_nothing_is_deleted_if_the_backup_fails(isolated_app, monkeypatch):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    _add_rows(isolated_app["db"], [("1", "10A", "DFB")])
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app.backup, "export_zip", fail)
+    _answers(monkeypatch, "y")
+    with pytest.raises(OSError):
+        app.run_entry("config.db.clear")
+    assert _count(isolated_app["db"]) == 1
+
+
+def test_delete_test_rollover_summary_and_compact(isolated_app, monkeypatch, capsys):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    db = isolated_app["db"]
+    _add_rows(db, [("1", "10A", "DFB")])
+    _add_test_and_observation(db)
+
+    app.run_entry("config.db.summary")
+    assert "Algebra (2026-12-01): 1 student(s)" in capsys.readouterr().out
+
+    _answers(monkeypatch, "1", "n")
+    app.run_entry("config.db.deletetest")
+    assert _sql(db, "SELECT COUNT(*) FROM Test") == [(1,)]
+    _answers(monkeypatch, "1", "y")
+    app.run_entry("config.db.deletetest")
+    for table in ("Test", "TestQuestion", "TestQuestionMark"):
+        assert _sql(db, f"SELECT COUNT(*) FROM {table}") == [(0,)]
+    assert _count(db) == 1
+
+    _answers(monkeypatch, "rollover")  # must be typed exactly
+    app.run_entry("config.db.rollover")
+    assert _count(db) == 1
+    _answers(monkeypatch, "ROLLOVER")
+    app.run_entry("config.db.rollover")
+    assert _count(db) == 0
+    assert _sql(db, "SELECT COUNT(*) FROM student_observations") == [(0,)]
+
+    app.run_entry("config.db.compact")
+    assert "Integrity check passed." in capsys.readouterr().out
+
+
+def test_restore_marked_student_and_rename_class(isolated_app, monkeypatch):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    db = isolated_app["db"]
+    _add_rows(db, [("1", "10A", "DFB"), ("2", "10B", "DFB")])
+    _sql(db, "UPDATE markbook_rows SET status='DELETE', deleted_at='now' WHERE school_id='1'")
+
+    _answers(monkeypatch, "1")
+    app.run_entry("config.db.restorestudent")
+    assert _sql(db, "SELECT status, deleted_at FROM markbook_rows WHERE school_id='1'") == [("RESTORE", None)]
+
+    _answers(monkeypatch, "1", "10b")  # merging into another class is refused
+    app.run_entry("config.db.renameclass")
+    assert _sql(db, "SELECT classname FROM markbook_rows ORDER BY school_id") == [("10A",), ("10B",)]
+
+    _answers(monkeypatch, "1", "11a", "y")
+    app.run_entry("config.db.renameclass")
+    assert _sql(db, "SELECT classname FROM markbook_rows ORDER BY school_id") == [("11A",), ("10B",)]
+
+
+def test_test_sheet_lists_the_class_and_imports_as_a_custom_test(isolated_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "ACTIVE_TEACHER", "DFB")
+    db = isolated_app["db"]
+    _add_rows(db, [("1", "10A", "DFB"), ("2", "10B", "DFB"), ("3", "10A", "MZP")])
+    _sql(db, """UPDATE markbook_rows SET row_data_json='{"Forename": "Ann", "Surname": "Lee"}' WHERE school_id='1'""")
+
+    _answers(monkeypatch, "1", "Algebra: unit 1")
+    app.run_entry("studenttestdata.export.testtemplate")
+
+    (path,) = (tmp_path / "sheets").glob("*.xlsx")
+    workbook = load_workbook(path)
+    sheet = workbook.active
+    assert [cell.value for cell in sheet[2]][:4] == ["Ann Lee", "1", "10A", "Algebra: unit 1"]
+    assert sheet.max_row == 2  # not the other class or the other teacher
+
+    for column, value in enumerate(("Q1", 4, 5), start=6):
+        sheet.cell(2, column, value)
+    workbook.save(path)
+    result = app.import_custom_test(path)
+    assert (result["imported_students"], result["imported_marks"], result["skipped"]) == (1, 1, [])

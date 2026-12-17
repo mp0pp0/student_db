@@ -430,7 +430,7 @@ def test_every_folder_comes_from_config(monkeypatch, tmp_path):
     saved = json.loads(app.CONFIG_PATH.read_text(encoding="utf-8"))["folders"]
     assert set(saved) == set(app.DEFAULT_FOLDERS)
     with_folder = {code for code, _ in app.all_menu_codes() if webapp.entry_folder(code)}
-    assert with_folder == set(app.DEFAULT_FOLDERS)
+    assert with_folder == set(app.DEFAULT_FOLDERS) - {"config.db.exportzip"} | {"config.db.restore"}  # restore reads the backups
 
     monkeypatch.setitem(app.CONFIG, "folders", {"studentsisdata.import.markbook": str(tmp_path / "elsewhere")})
     assert app.configured_folder("studentsisdata.import.markbook") == tmp_path / "elsewhere"
@@ -446,3 +446,138 @@ def test_old_student_details_codes_still_work(client):
     new = client.get("/api/files/studentsisdata.import.markbook")
     assert old.status_code == 200 and old.get_json() == new.get_json()
     assert old.headers["X-Markbook-Build"] == new.headers["X-Markbook-Build"]
+
+
+def test_observations_are_saved_on_the_student_and_keep_history(client):
+    connection = app.ensure_database()
+    connection.execute(
+        "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, status, source_workbook, "
+        "source_sheet, source_row, row_data_json, imported_at) VALUES ('007', '10A', 'MZP', 'd', 'CREATE', 'w', 's', 2, "
+        "'{\"Forename\": \"Ada\", \"Surname\": \"X\"}', 'now')"
+    )
+    connection.commit()
+    connection.close()
+    url = "/api/observations/007"
+
+    listing = client.get("/api/observations").get_json()
+    assert len(listing["items"]) == 9 and listing["students"][0]["observed"] is False  # no photo, still listed
+    assert client.get(url).get_json()["count"] == 0
+
+    body = {"comments": "Asks good questions", "ratings": {"participate": 80, "persevere": 0}}
+    assert client.post(url, json=body).status_code == 403  # no CSRF token
+    saved = client.post(url, json=body, headers=client.csrf).get_json()
+    assert saved["ratings"]["participate"] == 80 and saved["ratings"]["persevere"] == 0
+    assert saved["ratings"]["show_respect"] is None
+    again = client.post(url, json={"comments": "Better", "ratings": {}}, headers=client.csrf).get_json()
+    assert again["count"] == 2
+    assert [c["text"] for c in again["history"]] == ["Asks good questions", "Better"]  # nothing is overwritten
+    assert all(c["recorded_at"][:4].isdigit() for c in again["history"])
+    rating_only = client.post(url, json={"comments": "  ", "ratings": {}}, headers=client.csrf).get_json()
+    repeat = client.post(url, json={"comments": "Better", "ratings": {}}, headers=client.csrf).get_json()
+    assert rating_only["history"] == again["history"] == repeat["history"]
+
+    first = again["history"][0]
+    edit = f"{url}/comment/{first['id']}"
+    assert client.post(edit, json={"text": "Asks great questions"}).status_code == 403
+    changed = client.post(edit, json={"text": " Asks great questions "}, headers=client.csrf).get_json()["history"]
+    assert [c["text"] for c in changed] == ["Asks great questions", "Better"]
+    assert changed[0]["recorded_at"] == first["recorded_at"]  # the date does not move
+    assert client.post(edit, json={"text": "  "}, headers=client.csrf).status_code == 400
+    assert client.post(f"{url}/comment/9999", json={"text": "x"}, headers=client.csrf).status_code == 404
+
+    for bad in ({"ratings": {"participate": 101}}, {"ratings": {"participate": "5"}}, {"ratings": {"nope": 1}}, {"comments": 3}):
+        assert client.post(url, json=bad, headers=client.csrf).status_code == 400
+    assert client.post("/api/observations/999", json=body, headers=client.csrf).status_code == 404
+    assert client.get("/api/observations").get_json()["students"][0]["observed"] is True
+
+    app.clear_database()  # clearing imported rows leaves observations alone
+    connection = app.ensure_database()
+    assert connection.execute("SELECT COUNT(*) FROM student_observations").fetchone()[0] == 4
+    connection.close()
+
+
+def test_page_script_has_no_syntax_error(client, tmp_path):
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    page = client.get("/").get_data(as_text=True)
+    script = tmp_path / "page.js"
+    script.write_text(page.split("<script>\n", 1)[1].split("</script>", 1)[0], encoding="utf-8")
+    result = subprocess.run(["node", "--check", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_report_collates_tests_and_observations_over_time(client):
+    connection = app.ensure_database()
+    for row, school_id in enumerate(("1", "2"), start=2):
+        connection.execute(
+            "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, status, source_workbook, "
+            "source_sheet, source_row, row_data_json, imported_at) VALUES (?, '10A', 'MZP', 'd', 'CREATE', 'w', 's', ?, '{}', 'now')",
+            (school_id, row),
+        )
+    # an older database has no taken_on column until it is next used
+    connection.execute("CREATE TABLE Test (test_id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+    app.ensure_msforms_schema(connection)
+    for test_id, title, taken in ((1, "Later", "2026-12-01"), (2, "Earlier", "2026-10-01")):
+        connection.execute("INSERT INTO Test VALUES (?, ?, ?)", (test_id, title, taken))
+        connection.execute(
+            "INSERT INTO TestQuestion (question_id, test_id, question_label, max_mark) VALUES (?, ?, 'Q', 10)",
+            (test_id, test_id),
+        )
+        for student, mark in (("1", 8), ("2", 4)):
+            connection.execute("INSERT OR IGNORE INTO Student VALUES (?)", (student,))
+            connection.execute(
+                "INSERT INTO TestQuestionMark (student_id, question_id, mark_awarded) VALUES (?, ?, ?)",
+                (student, test_id, mark),
+            )
+    from modules import observations
+
+    for comments, value in (("first", 20), ("same day, final", 60)):
+        observations.save(connection, "1", "MZP", comments, {"participate": value})
+    connection.commit()
+    connection.close()
+
+    data = client.get("/api/report/1").get_json()
+    assert [(t["title"], t["percent"], t["average"]) for t in data["tests"]] == [("Earlier", 80, 60), ("Later", 80, 60)]
+    assert [(o["comments"], o["ratings"]["participate"]) for o in data["observations"]] == [("same day, final", 60)]
+    assert len(data["items"]) == 9
+    assert client.get("/api/report/999").status_code == 404
+
+
+def test_restore_runs_on_the_backup_chosen_in_the_page(client, monkeypatch, tmp_path):
+    monkeypatch.setitem(app.CONFIG, "folders", {"config.db.exportzip": str(tmp_path / "backups")})
+    app.ensure_database().close()
+    app.run_entry("config.db.exportzip")
+    listing = client.get("/api/files/config.db.restore").get_json()
+    assert listing["mode"] == "upload"
+    (name,) = [item["name"] for item in listing["files"]]
+
+    assert client.post("/api/run", json={"code": "config.db.restore"}, headers=client.csrf).status_code == 400
+    assert client.post("/api/run", json={"code": "config.db.restore", "file": name}, headers=client.csrf).status_code == 200
+    job = client.router.job
+    for _ in range(200):
+        if job.prompt:
+            break
+        time.sleep(0.01)
+    assert "Replace the whole current database" in job.prompt
+    job.answer("y")
+    job.thread.join(5)
+    assert "Restored the database from" in job.output
+
+
+def test_test_sheet_form_values_reach_the_action(client):
+    connection = app.ensure_database()
+    connection.execute(
+        "INSERT INTO markbook_rows (school_id, classname, teachers_name, source_workbook, source_sheet, source_row, "
+        "row_data_json, imported_at) VALUES ('1', '10A', 'MZP', 'w', 's', 2, '{}', 'now')"
+    )
+    connection.commit()
+    connection.close()
+    assert client.get("/api/classes").get_json() == {"classes": ["10A"]}
+    body = {"code": "studenttestdata.export.testtemplate", "options": {"classname": "10A", "title": "Algebra"}}
+    assert client.post("/api/run", json=body, headers=client.csrf).status_code == 200
+    client.router.job.thread.join(5)
+    assert "Saved test sheet for 10A (1 students)" in client.router.job.output
+    assert [f["name"] for f in client.get("/api/files/studenttestdata.export.testtemplate").get_json()["files"]] == ["Algebra_10A.xlsx"]

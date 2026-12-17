@@ -27,7 +27,7 @@ import xlsxwriter
 from xlsxwriter.image import Image as ExcelPicture
 from openpyxl import load_workbook
 
-from modules import custom_tests, test_export
+from modules import backup, custom_tests, db_admin, name_game, test_export, test_template
 from modules.change_tracking import (
     backfill_row_hashes,
     compound_key,
@@ -106,6 +106,8 @@ DEFAULT_FOLDERS = {
     "studenttestdata.import.custom": "StudentTestData/Import/FromCustom",
     "studenttestdata.export.studentandbyquestiontestdata": "StudentTestData/Export/StudentAndTestData",
     "studenttestdata.export.studentcollated": "StudentTestData/Export/StudentCollated",
+    "studenttestdata.export.testtemplate": "StudentTestData/Export/TestSheets",
+    "config.db.exportzip": "Backups",
 }
 # Codes from before "Student Details" became "Student SIS Data" still work.
 RENAMED_CODE_PREFIXES = {"studentdetails": "studentsisdata"}
@@ -1608,7 +1610,8 @@ def ensure_msforms_schema(connection: sqlite3.Connection) -> None:
     );
     CREATE TABLE IF NOT EXISTS Test (
         test_id INTEGER PRIMARY KEY,
-        title TEXT NOT NULL
+        title TEXT NOT NULL,
+        taken_on TEXT
     );
     CREATE TABLE IF NOT EXISTS TestQuestion (
         question_id INTEGER PRIMARY KEY,
@@ -1628,6 +1631,8 @@ def ensure_msforms_schema(connection: sqlite3.Connection) -> None:
         FOREIGN KEY (question_id) REFERENCES TestQuestion(question_id)
     );
     """)
+    if "taken_on" not in {row[1] for row in connection.execute("PRAGMA table_info(Test)")}:
+        connection.execute("ALTER TABLE Test ADD COLUMN taken_on TEXT")  # ISO date the test was sat
 
 
 def import_msforms_test(
@@ -1755,6 +1760,14 @@ def import_msforms_test(
         else:
             cursor = connection.execute("INSERT INTO Test (title) VALUES (?)", (test_title,))
             test_id = int(cursor.lastrowid)
+
+        sat = Counter(
+            done.date().isoformat() for done in (
+                parse_completion_time(submission.get("Completion time")) for submission in selected_by_student.values()
+            ) if done
+        )
+        if sat:  # the day most students did it
+            connection.execute("UPDATE Test SET taken_on=? WHERE test_id=?", (sat.most_common(1)[0][0], test_id))
 
         question_ids: dict[str, int] = {}
         for question in questions:
@@ -1912,12 +1925,37 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
         [
             ("studenttestdata.export.studentandbyquestiontestdata", "Export student and test data by question"),
             ("studenttestdata.export.studentcollated", "Export collated results (one row per student)"),
+            ("studenttestdata.export.testtemplate", "Test Data sheet for a class"),
         ],
         "Back",
     ),
     "student": (
         "Student",
-        [("student.namegame", "Student Name Game")],
+        [
+            ("student.namegame", "Student Name Game"),
+            ("student.observations", "Observations"),
+            ("student.report", "Report"),
+        ],
+        "Back",
+    ),
+    "config.db": (
+        "Config/Init > DB Management",
+        [
+            ("config.db.init", "Initialise database"),
+            ("config.db.summary", "Database summary"),
+            ("config.db.exportzip", "Export to Zip"),
+            ("config.db.restore", "Restore from Zip"),
+            ("config.db.clearclass", "Clear Class"),
+            ("config.db.clear", "Clear All"),
+            ("config.db.deletetest", "Delete one test"),
+            ("config.db.renameclass", "Rename class"),
+            ("config.db.migrateupdates", "Migrate Updates to Creates"),
+            ("config.db.markdelete", "Mark student DELETE"),
+            ("config.db.restorestudent", "Restore DELETE-marked student"),
+            ("config.db.purgedeleted", "Delete all DELETE-tagged records"),
+            ("config.db.rollover", "End-of-year rollover"),
+            ("config.db.compact", "Check and compact"),
+        ],
         "Back",
     ),
     "config.init": (
@@ -1928,14 +1966,10 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "config": (
         "Config/Init",
         [
-            ("config.db.init", "Initialise database"),
-            ("config.db.clear", "Clear imported rows"),
+            ("config.db", "DB Management"),
             ("config.db.checkimages", "Check image count in exported workbook"),
             ("config.mode.dev", "DEV mode [{dev}]"),
             ("config.mode.debug", "DEBUG mode [{debug}]"),
-            ("config.student.markdelete", "Mark student DELETE"),
-            ("config.student.purgedeleted", "Permanently delete all status=DELETE students"),
-            ("config.student.resetupdates", "Change this teacher's status=UPDATE rows to CREATE"),
             ("config.init", "Init"),
         ],
         "Back",
@@ -1968,11 +2002,22 @@ DESCRIPTIONS: dict[str, str] = {
     "studenttestdata.export": "Save test results to Excel.",
     "studenttestdata.export.studentandbyquestiontestdata": "Every student's mark and answer for every question, one row for each.",
     "studenttestdata.export.studentcollated": "One row for each student, with a total mark for each test.",
+    "studenttestdata.export.testtemplate": "A sheet listing one class, ready to fill in with marks and import as a custom test.",
     "config.init": "Optional set-up for this session.",
     "config.init.teacher": "Choose the active teacher for imports and exports. Applies until the program is closed.",
     "config": "Choose the teacher, look after the database and change program settings.",
     "config.db.init": "Create the database and its tables if they do not exist.",
-    "config.db.clear": "Delete ALL student records from the database, at once and without asking. Test results are kept.",
+    "config.db": "Look after the database: set up, clear, tidy and back up.",
+    "config.db.summary": "Count the student records, tests and observations in the database. Changes nothing.",
+    "config.db.restore": "Replace the whole database with one saved in a backup zip. The current one is backed up first.",
+    "config.db.restorestudent": "Remove the DELETE mark from one student's record.",
+    "config.db.deletetest": "Delete one test and its marks, after confirmation and a backup.",
+    "config.db.renameclass": "Change the name of one of the active teacher's classes. Use the same name in the markbook you import next.",
+    "config.db.rollover": "Back up, then clear all student records, test results and observations. You must type ROLLOVER.",
+    "config.db.compact": "Check the database for damage and, if it is sound, shrink the file.",
+    "config.db.clearclass": "Delete the student records of one of the active teacher's classes, after confirmation.",
+    "config.db.clear": "Delete ALL student records, every class and teacher, after confirmation. Test results and observations are kept.",
+    "config.db.exportzip": "Save the whole database, with a CSV of each table, to a zip file in the backups folder.",
     "config.db.checkimages": "Not working yet: it asks for a workbook but does not count its images.",
     "config.mode.dev": "DEV mode leaves imported files where they are instead of moving them to 'processed'.",
     "config.mode.dev.on": "Leave imported files where they are.",
@@ -1980,17 +2025,20 @@ DESCRIPTIONS: dict[str, str] = {
     "config.mode.debug": "DEBUG mode prints extra detail while working.",
     "config.mode.debug.on": "Show extra detail in the output.",
     "config.mode.debug.off": "Show normal output only.",
-    "config.student.markdelete": "Mark one student's record DELETE, by number, teacher and class.",
-    "config.student.purgedeleted": "Permanently remove every record marked DELETE, after confirmation.",
-    "config.student.resetupdates": "Change the active teacher's UPDATE records back to CREATE, after confirmation.",
+    "config.db.markdelete": "Mark one student's record DELETE, by number, teacher and class.",
+    "config.db.purgedeleted": "Permanently remove every record marked DELETE, after confirmation.",
+    "config.db.migrateupdates": "Change the active teacher's UPDATE records back to CREATE, after confirmation.",
     "imports.processall": "Import every waiting file (students first, then tests) without asking questions. Doubtful test names are left for you.",
     "web.start": "Open this menu as a web page.",
+    "student.report": "A one-page report on a student: test scores and observations over time.",
+    "student.observations": "Record comments and percentage ratings about a student.",
     "student": "Activities about your students.",
     "student.namegame": "Flashcards to learn names: a photo on the front, the name on the back. Filter by teacher and class.",
 }
 
 # Until a teacher is chosen, only these entries can be selected or run.
 SELECTED_FILE: Path | None = None  # set only while run_entry runs an action for a chosen file
+SELECTED_OPTIONS: dict[str, str] = {}  # likewise, the answers from a form on the web page
 
 PRE_TEACHER_CODES = {"config", "config.init", "config.init.teacher", "web.start"}  # the web UI can set the teacher itself
 
@@ -2000,6 +2048,8 @@ ACTIONS: dict[str, str] = {
     "config.init.teacher": "select_teacher",
     "web.start": "start_web_interface",
     "student.namegame": "action_name_game",
+    "student.observations": "action_observations",
+    "student.report": "action_report",
     "imports.processall": "process_all_imports",
     "studentsisdata.import.markbook": "import_selected_workbooks",
     "studentsisdata.export.allteachers.singlesheet": "action_export_all_rows",
@@ -2010,16 +2060,26 @@ ACTIONS: dict[str, str] = {
     "studenttestdata.import.custom": "import_custom_test",
     "studenttestdata.export.studentandbyquestiontestdata": "action_export_test_data",
     "studenttestdata.export.studentcollated": "action_export_collated",
+    "studenttestdata.export.testtemplate": "action_test_template",
     "config.db.init": "action_init_database",
-    "config.db.clear": "clear_database",
+    "config.db.clear": "action_clear_all",
+    "config.db.clearclass": "action_clear_class",
+    "config.db.exportzip": "action_export_zip",
+    "config.db.summary": "action_db_summary",
+    "config.db.restore": "action_restore_zip",
+    "config.db.restorestudent": "action_restore_student",
+    "config.db.deletetest": "action_delete_test",
+    "config.db.renameclass": "action_rename_class",
+    "config.db.rollover": "action_rollover",
+    "config.db.compact": "action_check_compact",
     "config.db.checkimages": "action_check_images",
     "config.mode.dev.on": "action_dev_on",
     "config.mode.dev.off": "action_dev_off",
     "config.mode.debug.on": "action_debug_on",
     "config.mode.debug.off": "action_debug_off",
-    "config.student.markdelete": "action_mark_student_delete",
-    "config.student.purgedeleted": "action_purge_deleted",
-    "config.student.resetupdates": "action_reset_updates",
+    "config.db.markdelete": "action_mark_student_delete",
+    "config.db.purgedeleted": "action_purge_deleted",
+    "config.db.migrateupdates": "action_reset_updates",
 }
 
 
@@ -2084,6 +2144,149 @@ def action_name_game() -> None:
     print("The Student Name Game shows photos, so it is only in the web interface (web.start).")
 
 
+def action_observations() -> None:
+    print("Observations are recorded in the web interface (web.start).")
+
+
+def action_report() -> None:
+    print("Student reports are in the web interface (web.start).")
+
+
+def action_test_template() -> None:
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"Database not found: {DB_PATH}")
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        classes = name_game.classes(connection, ACTIVE_TEACHER or "")
+        if not classes:
+            print(f"No classes found for {ACTIVE_TEACHER}.")
+            return
+        classname = SELECTED_OPTIONS.get("classname", "")
+        if not classname:
+            for number, name in enumerate(classes, start=1):
+                print(f"  {number}. {name}")
+            choice = input("Class number (or q to cancel): ").strip()
+            if not choice.isdigit() or not 1 <= int(choice) <= len(classes):
+                print("Nothing was saved.")
+                return
+            classname = classes[int(choice) - 1]
+        if classname not in classes:
+            raise ValueError(f"{ACTIVE_TEACHER} has no class called {classname}.")
+        title = (SELECTED_OPTIONS.get("title") or input("Test name: ")).strip()
+        if not title:
+            print("A test name is needed. Nothing was saved.")
+            return
+        students, _ = name_game.students(connection, ACTIVE_TEACHER, classname, require_photo=False)
+    finally:
+        connection.close()
+
+    stem = re.sub(r"[^\w\- ]+", "_", f"{title}_{classname}").strip(" _") or "test"
+    target = SELECTED_FILE or next_free_path(configured_folder("studenttestdata.export.testtemplate"), stem)
+    test_template.write(Path(target), title, classname, students)
+    print(f"Saved test sheet for {classname} ({len(students)} students): {target}")
+    print("Fill in the question labels and max marks on any row and each student's marks, then import it as a custom test.")
+
+
+def backup_first(reason: str) -> None:
+    """Save a backup before something is deleted or overwritten."""
+    target = backup.export_zip(DB_PATH, configured_folder("config.db.exportzip"), prefix=f"auto_{reason}")
+    print(f"Backup saved to {target}")
+
+
+def action_db_summary() -> None:
+    db_admin.summary(DB_PATH)
+
+
+def action_delete_test() -> None:
+    db_admin.delete_test(DB_PATH, backup_first)
+
+
+def action_restore_student() -> None:
+    db_admin.restore_student(DB_PATH)
+
+
+def action_rename_class() -> None:
+    db_admin.rename_class(DB_PATH, ACTIVE_TEACHER or "", backup_first)
+
+
+def action_rollover() -> None:
+    db_admin.rollover(DB_PATH, backup_first)
+
+
+def action_check_compact() -> None:
+    db_admin.check_and_compact(DB_PATH)
+
+
+def action_restore_zip() -> None:
+    archive = SELECTED_FILE
+    if archive is None:
+        folder = configured_folder("config.db.exportzip")
+        archives = sorted(folder.glob("*.zip"), key=lambda path: path.stat().st_mtime, reverse=True) if folder.is_dir() else []
+        if not archives:
+            print(f"No backup zips found in {folder}")
+            return
+        for number, path in enumerate(archives, start=1):
+            print(f"  {number}. {path.name}")
+        choice = input("Backup number to restore (or q to cancel): ").strip()
+        if not choice.isdigit() or not 1 <= int(choice) <= len(archives):
+            print("Nothing was changed.")
+            return
+        archive = archives[int(choice) - 1]
+    if db_admin.restore_zip(DB_PATH, archive, backup_first):
+        ensure_database().close()  # bring an older backup up to the current tables
+
+
+def action_clear_all() -> None:
+    count = count_rows() if DB_PATH.exists() else 0
+    if not count:
+        print("There are no student records to clear.")
+        return
+    answer = input(f"Delete ALL {count} student record(s), every class and teacher? [y/N]: ").strip().lower()
+    if answer in {"y", "yes"}:
+        backup_first("clearall")
+        clear_database()
+    else:
+        print("Nothing was deleted.")
+
+
+def action_clear_class() -> None:
+    teacher = (ACTIVE_TEACHER or "").strip().upper()
+    connection = ensure_database()
+    try:
+        classes = connection.execute(
+            "SELECT classname, COUNT(*) FROM markbook_rows WHERE UPPER(TRIM(teachers_name))=? "
+            "GROUP BY classname ORDER BY classname",
+            (teacher,),
+        ).fetchall()
+        if not classes:
+            print(f"No classes found for {teacher}.")
+            return
+        for number, (classname, count) in enumerate(classes, start=1):
+            print(f"  {number}. {classname} ({count} record(s))")
+        choice = input("Class number to clear (or q to cancel): ").strip()
+        if not choice.isdigit() or not 1 <= int(choice) <= len(classes):
+            print("Nothing was deleted.")
+            return
+        classname, count = classes[int(choice) - 1]
+        answer = input(f"Delete {count} record(s) of class {classname} for {teacher}? [y/N]: ").strip().lower()
+        if answer not in {"y", "yes"}:
+            print("Nothing was deleted.")
+            return
+        backup_first("clearclass")
+        with connection:
+            deleted = connection.execute(
+                "DELETE FROM markbook_rows WHERE UPPER(TRIM(teachers_name))=? AND classname=?", (teacher, classname)
+            ).rowcount
+        print(f"Deleted {deleted} record(s) of class {classname}.")
+    finally:
+        connection.close()
+
+
+def action_export_zip() -> None:
+    target = backup.export_zip(DB_PATH, configured_folder("config.db.exportzip"))
+    print(f"Database exported to {target}")
+
+
 def action_init_database() -> None:
     ensure_database()
     print(f"Database ready: {DB_PATH}")
@@ -2146,6 +2349,7 @@ def action_purge_deleted() -> None:
         f"Permanently delete {delete_count} status=DELETE student row(s)? [y/N]: "
     ).strip().lower()
     if confirmation in {"y", "yes"}:
+        backup_first("purge")
         print(f"Permanently deleted {purge_deleted_rows()} student row(s).")
     else:
         print("Purge cancelled.")
@@ -2172,6 +2376,7 @@ def action_reset_updates() -> None:
         f"Change {update_count} status=UPDATE row(s) for {ACTIVE_TEACHER} to CREATE? [y/N]: "
     ).strip().lower()
     if confirmation in {"y", "yes"}:
+        backup_first("migrate")
         reset_count = reset_update_statuses_to_create()
         print(f"Changed {reset_count} row(s) to CREATE for {ACTIVE_TEACHER}.")
     else:
@@ -2211,22 +2416,22 @@ def all_menu_codes() -> list[tuple[str, str]]:
     return result
 
 
-def run_entry(code: str, selected_file: Path | None = None) -> None:
+def run_entry(code: str, selected_file: Path | None = None, options: dict[str, str] | None = None) -> None:
     """Run one menu entry by code: a submenu or a leaf action.
 
     selected_file is a file already chosen by the caller (the web page); imports
     read it and exports write to it without asking for one.
     """
-    global SELECTED_FILE
+    global SELECTED_FILE, SELECTED_OPTIONS
     code = current_code(code)
     if not ACTIVE_TEACHER and code not in PRE_TEACHER_CODES:
         raise RuntimeError("No active teacher selected. Run 'config.init.teacher' first (or pass --teacher).")
     if code in ACTIONS:
-        SELECTED_FILE = selected_file
+        SELECTED_FILE, SELECTED_OPTIONS = selected_file, options or {}
         try:
             globals()[ACTIONS[code]]()
         finally:
-            SELECTED_FILE = None
+            SELECTED_FILE, SELECTED_OPTIONS = None, {}
     elif code in MENUS:
         run_menu(code)
     else:

@@ -63,6 +63,66 @@
   #gcard { flex: 1; min-height: 0; max-height: 460px; width: min(360px, 90vw); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; cursor: pointer; }
   #gcard img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
   #gcard .who { font-size: 30px; font-weight: 700; text-align: center; }
+  #obs { position: fixed; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 9; }
+  #obs.open { display: flex; }
+  #obs .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #obs .bar h2 { margin: 0; font-size: 16px; }
+  #obs .spacer { flex: 1; }
+  #obs .sheet { flex: 1; min-height: 0; overflow: auto; display: flex; gap: 24px; padding: 18px; flex-wrap: wrap; align-content: flex-start; }
+  #owho { width: 200px; text-align: center; }
+  #owho img { width: 100%; border-radius: 12px; }
+  #owho .name { font-size: 18px; font-weight: 700; margin-top: 6px; }
+  #oform { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 12px; font-size: 18px; }
+  #oform h3 { font-size: 15px; }
+  #ohistory { max-height: 200px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  #ohistory div { padding: 3px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #ohistory div + div { border-top: 1px solid var(--line); }
+  #ohistory:has(textarea) { max-height: none; flex: none; }  /* room for the edit box and its buttons */
+  #ohistory button.edit { border: 0; background: none; color: var(--focus); cursor: pointer; font-size: 15px; margin-left: 8px; }
+  #ohistory textarea { min-height: 70px; margin: 4px 0; }
+  #ohistory .btn { font-size: 15px; padding: 4px 12px; margin-right: 6px; }
+  #oform textarea { width: 100%; min-height: 130px; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; resize: vertical; }
+  .rate { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  .rate .top { display: flex; align-items: center; gap: 12px; }
+  .rate .top b { width: 260px; flex: none; font-size: 20px; }
+  .rate input { flex: 1; min-width: 80px; }
+  .rate output { width: 100px; text-align: right; font-variant-numeric: tabular-nums; }
+  .rate.unset output, .rate.unset input { opacity: .45; }
+  .rate p { margin: 4px 0 0; color: var(--muted); font-size: 16px; }
+  .rate button { border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 18px; }
+  .rate input { height: 26px; }
+  #report { position: fixed; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 9; }
+  #report.open { display: flex; }
+  #report .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #report .bar h2 { margin: 0; font-size: 16px; }
+  #report .spacer { flex: 1; }
+  #report .scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+  /* the sheet is paper: always light; fills the window on screen and one A4 page in print */
+  #rpage { width: 100%; box-sizing: border-box; background: #fff; color: #1c2330; padding: 14px 18px; font-size: 15px; line-height: 1.3; }
+  #rpage h3 { color: #5b6577; margin: 8px 0 4px; font-size: 15px; }
+  #rpage .empty { color: #5b6577; }
+  #rpage .head { display: flex; gap: 14px; align-items: center; border-bottom: 2px solid #1c2330; padding-bottom: 8px; }
+  #rpage .head img { width: 62px; height: 80px; object-fit: cover; border-radius: 6px; }
+  #rpage .head .name { font-size: 28px; font-weight: 700; }
+  #rpage svg { display: block; font: 12px system-ui, sans-serif; }
+  #rpage svg text { fill: #5b6577; } #rpage svg text.val { fill: #1c2330; font-weight: 600; }
+  #rpage .key { display: flex; gap: 14px; color: #5b6577; }
+  #rpage .key i { display: inline-block; width: 18px; border-top: 2px solid #2a78d6; vertical-align: middle; margin-right: 4px; }
+  #rpage .key i.avg { border-top: 2px dashed #8a8f99; }
+  #rpage table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  #rpage td, #rpage th { border-bottom: 1px solid #e3e6ec; padding: 1px 6px 1px 0; text-align: left; }
+  #rpage .multiples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 10px; }
+  #rpage .multiples > div { background: var(--tint); border-left: 6px solid var(--row); border-radius: 6px; padding: 3px 0 2px; }
+  #rpage .multiples b { display: block; padding-left: 8px; min-height: 2.6em; font-weight: 600; font-size: 15px; }
+  #rpage .comment { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 3px; }
+  @page { size: A4 portrait; margin: 10mm; }
+  @media print {
+    html, body { height: auto; } body { display: block; background: #fff; }
+    body > :not(#report) { display: none !important; }
+    #report { position: static; background: #fff; } #report .bar { display: none; }
+    #report .scroll { overflow: visible; padding: 0; } #rpage { padding: 0; }
+    #rpage * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
   #desc { padding: 6px 18px; background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; min-height: 32px; }
   #desc b { color: var(--ink); margin-right: 8px; }
   #dock { display: none; background: var(--panel); border-top: 1px solid var(--line); height: 25vh; min-height: 190px; }
@@ -81,6 +141,7 @@
   aside h3 { margin-bottom: 3px; font-size: 11px; }
   .pick { display: flex; gap: 8px; align-items: stretch; flex-wrap: wrap; }
   .pick .filepick { flex: 2 1 200px; min-width: 0; }
+  .testform { flex-wrap: wrap; gap: 8px 16px; }
   .foot { position: sticky; bottom: 0; margin-top: auto; background: var(--panel); padding-bottom: 6px; display: flex; flex-direction: column; gap: 6px; }
   .btn { background: var(--focus); color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
   @media (prefers-color-scheme: dark) { .btn { color: #0b1020; } }
@@ -147,6 +208,31 @@
   <section id="logpane" aria-label="Output"><h3>Output</h3><pre id="out"></pre></section>
 </div>
 <footer id="desc"></footer>
+<div id="report" role="dialog" aria-modal="true" aria-label="Student report">
+  <div class="bar"><h2>Report</h2>
+    <label>Teacher <select id="rteacher"></select></label>
+    <label>Class <select id="rclass"></select></label>
+    <label>Student <select id="rstudent"></select></label>
+    <button class="btn secondary" id="rprev">Previous</button><button class="btn secondary" id="rnext">Next</button>
+    <span class="spacer"></span><button class="btn secondary" id="robserve" title="This student's observations">← Observations</button><button class="btn" id="rprint">Print / save PDF</button><button class="btn secondary" id="rclose">Close (Esc)</button></div>
+  <div class="scroll"><div id="rpage"></div></div>
+</div>
+<div id="obs" role="dialog" aria-modal="true" aria-label="Observations">
+  <div class="bar"><h2>Observations</h2>
+    <label>Teacher <select id="oteacher"></select></label>
+    <label>Class <select id="oclass"></select></label>
+    <label>Student <select id="ostudent"></select></label>
+    <button class="btn secondary" id="oprev">Previous</button><button class="btn secondary" id="onext">Next</button>
+    <span class="spacer"></span><span class="empty" id="ostatus"></span>
+    <button class="btn secondary" id="oreport" title="This student's report">Report →</button><button class="btn" id="osave">Save</button><button class="btn secondary" id="oclose">Close (Esc)</button></div>
+  <div class="sheet"><div id="owho"></div>
+    <form id="oform">
+      <label for="ocomments"><h3>Add a comment</h3></label><textarea id="ocomments" maxlength="10000" placeholder="Saved with today's date"></textarea>
+      <section><h3>Comment history</h3><div id="ohistory"></div></section>
+      <div id="oratings"></div>
+    </form>
+  </div>
+</div>
 <div id="game" role="dialog" aria-modal="true" aria-label="Student Name Game">
   <div class="bar"><h2>Student Name Game</h2>
     <label>Teacher <select id="gteacher"></select></label>
@@ -155,8 +241,8 @@
     <span class="empty" id="gcount"></span><span class="spacer"></span>
     <button class="btn secondary" id="gclose">Close (Esc)</button></div>
   <div class="stage">
-    <button id="gcard" aria-live="polite" title="Flip the card (Space)"></button>
-    <div class="row"><button class="btn secondary" id="gflip">Flip</button><button class="btn" id="gnext">Next</button><button class="btn" id="grandom">Random</button></div>
+    <button id="gcard" aria-live="polite" title="Flip the card (↑ or Space)"></button>
+    <div class="row"><button class="btn secondary" id="gflip" title="↑">Flip</button><button class="btn" id="gprev" title="←">Previous</button><button class="btn" id="gnext" title="→">Next</button><button class="btn" id="grandom" title="↓ or R">Random</button></div>
   </div>
 </div>
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Workbook preview">
@@ -181,7 +267,8 @@ async function api(path, opts = {}) {
   const res = await fetch(path, init);
   // The server restarted since this page loaded: its menu and codes may have changed.
   const now = res.headers.get('X-Markbook-Build');
-  if (build && now && now !== build) { location.reload(); return new Promise(() => {}); }
+  // never reload over unsaved typing
+  if (build && now && now !== build && !unsaved()) { location.reload(); return new Promise(() => {}); }
   build = build || now;
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
   if (!res.ok) throw new Error(data?.error || res.statusText);
@@ -291,6 +378,8 @@ function activate(code) {
     render(); return;
   }
   if (n.game) { selected = code; render(); $('#panel').className = ''; openGame(); return; }
+  if (n.report) { selected = code; render(); $('#panel').className = ''; openReport(); return; }
+  if (n.observe) { selected = code; render(); $('#panel').className = ''; openObservations(); return; }
   selected = code; render(); openPanel(n);
   if (n.switch && !n.active) runEntry(code);
 }
@@ -307,14 +396,17 @@ async function openPanel(n, select) {
     <div class="body">
       ${isInit ? `<section><h3>Set active teacher</h3><div class="teachers" id="teachers"></div></section>
       <div class="foot"><div class="row runbar"><button class="btn secondary" id="cancel">Cancel</button></div></div>` : ''}
-      ${n.folder ? `<section><h3>${mode === 'upload' ? 'File to import' : 'File to export to'} <span class="empty">· ${esc(n.folder.path)}</span></h3>
-        <div class="pick">${mode === 'upload' ? `<div class="drop" id="drop" tabindex="0">Drop files or click to choose<input id="pick" type="file" multiple hidden accept=".xlsx,.xlsm"></div>` : ''}
+      ${n.testform ? `<section><h3>Test sheet</h3><div class="row testform">
+        <label>Class <select id="tclass"></select></label>
+        <label>Test name <input type="text" id="ttitle" maxlength="100" autocomplete="off"></label></div></section>` : ''}
+      ${n.folder ? `<section><h3>${esc(n.folder.heading)} <span class="empty">· ${esc(n.folder.path)}</span></h3>
+        <div class="pick">${mode === 'upload' ? `<div class="drop" id="drop" tabindex="0">Drop files or click to choose<input id="pick" type="file" multiple hidden accept="${esc(n.folder.accept)}"></div>` : ''}
         <div class="filepick"><select id="files"></select></div>
         ${mode === 'download' ? `<div class="row newfile"><input type="text" id="newname" placeholder="New file name" aria-label="New file name" autocomplete="off"><button class="btn secondary" id="newfile">New file</button></div>` : ''}</div>
       </section>` : ''}
       ${isInit ? '' : `<div class="foot"><div class="prompt" id="prompt"><div class="q" id="q"></div><div class="row"><input type="text" id="answer" autocomplete="off"><button class="btn" id="send">Send</button></div></div>
       <div class="row runbar"><button class="btn" id="run">Run</button><button class="btn secondary" id="cancel" title="Close this pane, stopping this entry if it is running">Cancel</button>
-        ${n.folder ? '<button class="btn secondary" id="fopen" disabled>Open selected</button>' : ''}
+        ${n.folder && n.folder.accept !== '.zip' ? '<button class="btn secondary" id="fopen" disabled>Open selected</button>' : ''}
         <span class="empty" id="runstate"></span></div></div>`}
     </div>`;
   if (fileSel) { try { fileSel.destroy(); } catch (_) {} fileSel = null; }
@@ -343,8 +435,16 @@ async function openPanel(n, select) {
     $('#newfile').onclick = () => addNewFile(n);
     $('#newname').onkeydown = e => { if (e.key === 'Enter') addNewFile(n); };
   }
+  if (n.testform) fillClasses();
   fileSel_keep = select || (job.running && job.code === n.code ? job.file || '' : '');
   if (n.folder) refreshFiles(n);
+}
+
+async function fillClasses() {
+  try {
+    const {classes} = await api('/api/classes'), el = $('#tclass');
+    if (el) el.innerHTML = classes.length ? classes.map(c => `<option>${esc(c)}</option>`).join('') : '<option value="">No classes yet</option>';
+  } catch (e) { toast(e.message, true); }
 }
 
 // Cancel: stop this entry's job, if it has one, and put the bottom pane away.
@@ -387,7 +487,7 @@ async function refreshFiles(n, select) {
       if (c.bottom + dd.offsetHeight > window.innerHeight && c.top > dd.offsetHeight) dd.style.top = (c.top + window.scrollY - dd.offsetHeight) + 'px';
     };
     if (!d.files.length) fileSel.disable();
-    $('#fopen').onclick = () => selectedFile() && openWorkbooks(n.code, [selectedFile()]);
+    if ($('#fopen')) $('#fopen').onclick = () => selectedFile() && openWorkbooks(n.code, [selectedFile()]);
     syncFileButtons();
   } catch (e) { toast(e.message, true); }
 }
@@ -463,8 +563,14 @@ async function dropOnNode(n, files) {
 // ---- running ------------------------------------------------------------
 async function runEntry(code) {
   const file = selectedFile();
+  let options;
+  if ($('#tclass') && code === selected) {
+    options = {classname: $('#tclass').value, title: $('#ttitle').value.trim()};
+    if (!options.classname) { toast('There are no classes to choose from.', true); return; }
+    if (!options.title) { toast('Enter the test name.', true); $('#ttitle').focus(); return; }
+  }
   try {
-    await api('/api/run', {method: 'POST', json: {code, file}});
+    await api('/api/run', {method: 'POST', json: {code, file, options}});
     job = {id: null, offset: 0, running: true, code, file, text: ''};
     $('#out').textContent = ''; syncJobUI(); poll();
   } catch (e) { toast(e.message, true); }
@@ -546,7 +652,7 @@ async function loadCards(teacher = '', classname = '*') {
 }
 function showCard() {
   const c = cards[cardAt], card = $('#gcard'), both = $('#gboth').checked;
-  ['#gnext', '#grandom'].forEach(id => $(id).disabled = !c);
+  ['#gprev', '#gnext', '#grandom'].forEach(id => $(id).disabled = !c);
   $('#gflip').disabled = !c || both;
   $('#gcount').textContent = (c ? `${cardAt + 1} of ${cards.length}` : 'No students with photos') + ($('#gcount').dataset.out || '');
   if (!c) card.innerHTML = '<span class="empty">Nothing to show for these filters.</span>';
@@ -558,12 +664,13 @@ function showCard() {
 }
 function flipCard() { if (cards.length && !$('#gboth').checked) { showName = !showName; showCard(); } }
 function nextCard() { if (cards.length) { cardAt = (cardAt + 1) % cards.length; showName = false; showCard(); } }
+function prevCard() { if (cards.length) { cardAt = (cardAt - 1 + cards.length) % cards.length; showName = false; showCard(); } }
 function randomCard() {
   if (!cards.length) return;
   if (cards.length > 1) cardAt = (cardAt + 1 + Math.floor(Math.random() * (cards.length - 1))) % cards.length;  // never the same one again
   showName = false; showCard();
 }
-$('#gcard').onclick = flipCard; $('#gflip').onclick = flipCard; $('#gnext').onclick = nextCard; $('#grandom').onclick = randomCard;
+$('#gcard').onclick = flipCard; $('#gflip').onclick = flipCard; $('#gprev').onclick = prevCard; $('#gnext').onclick = nextCard; $('#grandom').onclick = randomCard;
 $('#gclose').onclick = closeGame;
 $('#gboth').onchange = () => { showName = false; showCard(); };
 $('#gteacher').onchange = e => loadCards(e.target.value);
@@ -571,9 +678,264 @@ $('#gclass').onchange = e => loadCards($('#gteacher').value, e.target.value);
 window.addEventListener('keydown', e => {
   if (!$('#game').classList.contains('open') || e.target.tagName === 'SELECT') return;
   if (e.key === 'Escape') closeGame();
+  else if (e.key === 'ArrowLeft') prevCard();
   else if (e.key === 'ArrowRight') nextCard();
+  else if (e.key === 'ArrowUp') { e.preventDefault(); flipCard(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); randomCard(); }
   else if (e.key.toLowerCase() === 'r') randomCard();
   else if (e.key === ' ' && !['BUTTON', 'INPUT'].includes(e.target.tagName)) { e.preventDefault(); flipCard(); }  // those handle Space themselves
+});
+
+// ---- observations -------------------------------------------------------
+let roster = [], rosterAt = 0, obsItems = [], obsDirty = false, obsTeacher = '', obsClass = '*';
+// unsaved: the new comment or a slider, or a history comment being edited
+const unsaved = () => obsDirty || [...document.querySelectorAll('#ohistory textarea')].some(t => t.value !== t.defaultValue);
+const discardOk = () => !unsaved() || confirm('Discard the unsaved changes for this student?');
+const option = (value, label, chosen) => `<option value="${esc(value)}" ${value === chosen ? 'selected' : ''}>${esc(label)}</option>`;
+
+async function openObservations(teacher, classname, student) { $('#obs').classList.add('open'); await loadRoster(teacher, classname, student); }
+function closeObservations() { if (discardOk()) { obsDirty = false; $('#obs').classList.remove('open'); } }
+async function loadRoster(teacher = '', classname = '*', student = '') {
+  try {
+    const d = await api('/api/observations?' + new URLSearchParams({teacher, class: classname}));
+    obsTeacher = d.teacher; obsClass = d.classname; obsItems = d.items; roster = d.students; rosterAt = Math.max(0, roster.findIndex(s => s.school_id === student));
+    $('#oteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
+    $('#oclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
+    await showStudent();
+  } catch (e) { toast(e.message, true); }
+}
+// Save is only active while there is something unsaved.
+function setDirty(dirty) {
+  obsDirty = dirty; $('#osave').disabled = !dirty;
+  if (dirty) $('#ostatus').textContent = 'Unsaved changes';
+}
+function listStudents() {
+  $('#ostudent').innerHTML = roster.map((s, i) =>
+    `<option value="${i}" ${i === rosterAt ? 'selected' : ''}>${esc(`${s.surname}, ${s.forename}`)}${s.observed ? ' ✓' : ''}</option>`).join('');
+}
+async function showStudent() {
+  const s = roster[rosterAt];
+  listStudents(); setDirty(false);
+  ['#oprev', '#onext', '#ocomments', '#oreport'].forEach(id => $(id).disabled = !s);
+  if (!s) { $('#owho').innerHTML = '<p class="empty">No students for these filters.</p>'; $('#oratings').innerHTML = ''; $('#ohistory').innerHTML = ''; $('#ocomments').value = ''; $('#ostatus').textContent = ''; return; }
+  $('#owho').innerHTML = (s.photo ? `<img src="/api/namegame/photo/${s.photo}" alt="Student photo">` : '<p class="empty">No photo</p>')
+    + `<div class="name">${esc(s.forename)} ${esc(s.surname)}</div><div class="empty">${esc(s.classes)}</div>`;
+  $('#oratings').innerHTML = ''; $('#ohistory').innerHTML = ''; $('#ocomments').value = '';
+  try {
+    const d = await api(`/api/observations/${encodeURIComponent(s.school_id)}?` + new URLSearchParams({teacher: obsTeacher}));
+    if (roster[rosterAt] !== s) return;  // moved on while loading
+    fillForm(d);
+  } catch (e) { toast(e.message, true); }
+}
+function fillForm(d) {
+  $('#ocomments').value = '';
+  showHistory(d.history);
+  $('#oratings').innerHTML = obsItems.map(item => {
+    const value = d.ratings[item.key], set = value !== null;
+    return `<div class="rate ${set ? '' : 'unset'}" data-key="${item.key}">
+      <div class="top"><b>${esc(item.title)}</b><input type="range" min="0" max="100" step="5" value="${set ? value : 50}" aria-label="${esc(item.title)}">
+      <output>${set ? value + '%' : 'not rated'}</output><button type="button" title="Clear this rating" aria-label="Clear ${esc(item.title)}">✕</button></div>
+      <p>${esc(item.text)}</p></div>`;
+  }).join('');
+  setDirty(false);
+  $('#ostatus').textContent = d.recorded_at ? `Last saved ${new Date(d.recorded_at).toLocaleString()} (${d.count} saved)` : 'Nothing saved yet';
+}
+let history_ = [];
+function showHistory(history) {
+  history_ = history.slice().reverse();  // newest first
+  $('#ohistory').innerHTML = history_.map(c =>
+    `<div data-id="${c.id}"><b>${day(c.recorded_at.slice(0, 10))}:</b> <span>${esc(c.text)}</span><button type="button" class="edit">Edit</button></div>`).join('')
+    || '<span class="empty">No comments yet.</span>';
+}
+function editComment(row) {
+  if (row.querySelector('textarea')) return;
+  const c = history_.find(x => x.id === Number(row.dataset.id));
+  row.innerHTML = `<b>${day(c.recorded_at.slice(0, 10))}:</b><textarea maxlength="10000" aria-label="Edit comment">${esc(c.text)}</textarea>
+    <button type="button" class="btn keep">Save change</button><button type="button" class="btn secondary undo">Cancel</button>`;
+  $('textarea', row).focus();
+}
+// Redraws one history entry only, so anything else being typed is left alone.
+function restoreComment(row, c) {
+  row.innerHTML = `<b>${day(c.recorded_at.slice(0, 10))}:</b> <span>${esc(c.text)}</span><button type="button" class="edit">Edit</button>`;
+}
+$('#ohistory').onclick = async e => {
+  const row = e.target.closest('[data-id]'); if (!row || e.target.tagName !== 'BUTTON') return;
+  const c = history_.find(x => x.id === Number(row.dataset.id));
+  if (e.target.classList.contains('edit')) editComment(row);
+  else if (e.target.classList.contains('undo')) restoreComment(row, c);
+  else {
+    const s = roster[rosterAt], text = $('textarea', row).value.trim();
+    if (!text) { toast('A comment cannot be empty.', true); return; }
+    try {
+      await api(`/api/observations/${encodeURIComponent(s.school_id)}/comment/${c.id}`, {method: 'POST', json: {teacher: obsTeacher, text}});
+      c.text = text; restoreComment(row, c); toast('Comment changed.');
+    } catch (err) { toast(err.message, true); }
+  }
+};
+function setRating(row, value) {
+  row.classList.toggle('unset', value === null);
+  $('output', row).textContent = value === null ? 'not rated' : value + '%';
+  setDirty(true);
+}
+async function saveObservation() {
+  const s = roster[rosterAt]; if (!s || !obsDirty) return;
+  if ([...document.querySelectorAll('#ohistory textarea')].some(t => t.value !== t.defaultValue)) { toast('Save or cancel the comment you are editing first.', true); return; }
+  const ratings = {};
+  document.querySelectorAll('.rate').forEach(row => ratings[row.dataset.key] = row.classList.contains('unset') ? null : Number($('input', row).value));
+  try {
+    const d = await api(`/api/observations/${encodeURIComponent(s.school_id)}`, {method: 'POST', json: {teacher: obsTeacher, comments: $('#ocomments').value, ratings}});
+    s.observed = true; obsDirty = false; listStudents(); fillForm(d); toast('Saved.');
+  } catch (e) { toast(e.message, true); }
+}
+function moveStudent(to) {
+  if (!roster.length || !discardOk()) { listStudents(); return; }
+  rosterAt = (to + roster.length) % roster.length; showStudent();
+}
+$('#oratings').oninput = e => e.target.type === 'range' && setRating(e.target.closest('.rate'), Number(e.target.value));
+$('#oratings').onclick = e => {
+  const row = e.target.closest('.rate'); if (!row) return;
+  if (e.target.tagName === 'BUTTON') setRating(row, null);
+  else if (e.target.type === 'range') setRating(row, Number(e.target.value));  // clicking at 50 rates it 50
+};
+$('#ocomments').oninput = () => setDirty(true);
+$('#oform').onsubmit = e => e.preventDefault();
+$('#osave').onclick = saveObservation;
+$('#oclose').onclick = closeObservations;
+$('#oprev').onclick = () => moveStudent(rosterAt - 1);
+$('#onext').onclick = () => moveStudent(rosterAt + 1);
+$('#ostudent').onchange = e => moveStudent(Number(e.target.value));
+$('#oteacher').onchange = e => { if (discardOk()) loadRoster(e.target.value); else e.target.value = obsTeacher; };
+$('#oclass').onchange = e => { if (discardOk()) loadRoster(obsTeacher, e.target.value); else e.target.value = obsClass; };
+window.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#obs').classList.contains('open')) closeObservations(); });
+window.addEventListener('beforeunload', e => { if (unsaved()) e.preventDefault(); });
+
+// ---- student report ------------------------------------------------------
+let reportRoster = [], reportAt = 0, reportTeacher = '', reportClass = '*';
+async function openReport(teacher, classname, student) { $('#report').classList.add('open'); await loadReportRoster(teacher, classname, student); }
+const closeReport = () => $('#report').classList.remove('open');
+async function loadReportRoster(teacher = '', classname = '*', student = '') {
+  try {
+    const d = await api('/api/observations?' + new URLSearchParams({teacher, class: classname}));
+    reportTeacher = d.teacher; reportClass = d.classname; reportRoster = d.students;
+    reportAt = Math.max(0, reportRoster.findIndex(s => s.school_id === student));
+    $('#rteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
+    $('#rclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
+    await showReport();
+  } catch (e) { toast(e.message, true); }
+}
+async function showReport() {
+  const s = reportRoster[reportAt];
+  $('#rstudent').innerHTML = reportRoster.map((x, i) => `<option value="${i}" ${i === reportAt ? 'selected' : ''}>${esc(`${x.surname}, ${x.forename}`)}</option>`).join('');
+  ['#rprev', '#rnext', '#rprint', '#robserve'].forEach(id => $(id).disabled = !s);
+  if (!s) { shownReport = null; $('#rpage').innerHTML = '<p class="empty">No students for these filters.</p>'; return; }
+  shownReport = null; $('#rpage').innerHTML = '<p class="empty">Loading…</p>';
+  try {
+    const d = await api(`/api/report/${encodeURIComponent(s.school_id)}?` + new URLSearchParams({teacher: reportTeacher}));
+    if (reportRoster[reportAt] === s) drawReport(s, d);
+  } catch (e) { toast(e.message, true); }
+}
+const day = iso => iso ? new Date(iso + 'T00:00').toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: '2-digit'}) : 'no date';
+
+// A 0-100% line chart. xs are positions from 0 to 1; a null value leaves no point.
+function lineChart(w, h, xs, series, labels) {
+  const left = 44, right = 18, top = 16, bottom = labels ? 30 : 7;
+  const X = x => left + x * (w - left - right), Y = v => top + (1 - v / 100) * (h - top - bottom);
+  let svg = [0, 50, 100].map(v => `<line x1="${left}" x2="${w - right}" y1="${Y(v)}" y2="${Y(v)}" stroke="#0000001a"/><text x="${left - 4}" y="${Y(v) + 3}" text-anchor="end">${v}%</text>`).join('');
+  series.forEach(s => {
+    const points = s.values.map((v, i) => v === null ? null : [X(xs[i]), Y(v), v, s.tips[i]]).filter(Boolean);
+    svg += `<polyline fill="none" stroke="${s.color}" stroke-width="2" ${s.dash ? 'stroke-dasharray="5 4"' : ''} points="${points.map(p => p[0] + ',' + p[1]).join(' ')}"/>`;
+    if (s.dash && points.length > 1) return;
+    svg += points.map(p => `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"><title>${esc(p[3])}</title></circle>`).join('');
+    const last = points[points.length - 1];  // label only the latest value
+    if (last && !s.dash) svg += `<text class="val" x="${last[0]}" y="${last[1] - 7}" text-anchor="middle">${last[2]}%</text>`;
+  });
+  (labels || []).forEach((l, i) => {
+    const anchor = xs[i] === 0 && labels.length > 1 ? 'start' : xs[i] === 1 ? 'end' : 'middle';
+    if (l) svg += `<text x="${X(xs[i])}" y="${h - 16}" text-anchor="${anchor}">${esc(l[0])}</text><text x="${X(xs[i])}" y="${h - 3}" text-anchor="${anchor}">${esc(l[1])}</text>`;
+  });
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img">${svg}</svg>`;
+}
+// One colour for each observation item, by its position, so it is the same on every report.
+const ITEM_COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647', '#007a99'];
+const PRINT_SIZE = {width: 718, height: 1040};  // an A4 page inside its 10mm margins, in CSS pixels
+let shownReport = null;  // [student, data] on screen, to redraw at another size
+function drawReport(s, d) { shownReport = [s, d]; layoutReport(); }
+// Draw once at the usual graph sizes, then share out the space left so the report fills the page.
+// On screen the page is the window; for printing it is A4.
+function layoutReport(printing = false) {
+  if (!shownReport || !$('#report').classList.contains('open')) return;
+  const [s, d] = shownReport, page = $('#rpage'), usual = {test: 150, obs: 62};
+  page.style.width = printing ? PRINT_SIZE.width + 'px' : '';
+  const target = printing ? PRINT_SIZE.height : $('#report .scroll').clientHeight - 32;
+  paintReport(s, d, usual);
+  const spare = target - page.offsetHeight;
+  const rows = d.observations.length ? Math.ceil(d.items.length / 4) : 0;  // four graphs to a row
+  const test = d.tests.length ? Math.max(110, Math.min(420, usual.test + spare * (rows ? 0.4 : 1))) : usual.test;
+  const obs = rows ? Math.max(50, Math.min(240, usual.obs + (spare - (test - usual.test)) / rows)) : usual.obs;
+  paintReport(s, d, {test: Math.floor(test), obs: Math.floor(obs)});
+}
+function paintReport(s, d, height) {
+  const width = $('#rpage').clientWidth - 36;  // inside the sheet's padding
+  const cell = Math.floor((width - 3 * 10) / 4) - 6;  // four to a row, less the colour bar
+  const tests = d.tests.slice(-10), n = tests.length, seen = d.observations;
+  const spread = (i, count) => count > 1 ? i / (count - 1) : 0.5;
+  const short = t => t.length > 16 ? t.slice(0, 15) + '…' : t;
+  const labelEvery = Math.ceil(n / 6);
+  let testPart = '<p class="empty">No test marks recorded.</p>';
+  if (n) testPart = '<div class="key"><span><i></i>This student</span><span><i class="avg"></i>Class average</span></div>'
+    + lineChart(width, height.test, tests.map((t, i) => spread(i, n)), [
+        {color: '#8a8f99', dash: true, values: tests.map(t => t.average), tips: tests.map(t => `Class average ${t.average}%: ${t.title}`)},
+        {color: '#2a78d6', values: tests.map(t => t.percent), tips: tests.map(t => `${t.title}: ${t.percent}%`)},
+      ], tests.map((t, i) => (n - 1 - i) % labelEvery ? null : [short(t.title), day(t.date)]))
+    + `<table><tr><th>Test</th><th>Date</th><th>Mark</th><th>Score</th><th>Class average</th></tr>${tests.slice(-5).map(t =>
+        `<tr><td>${esc(t.title.length > 60 ? t.title.slice(0, 59) + '…' : t.title)}</td><td>${day(t.date)}</td><td>${t.score} / ${t.out_of}</td><td>${t.percent}%</td><td>${t.average === null ? '–' : t.average + '%'}</td></tr>`).join('')}</table>`;
+
+  // observation dates are placed to scale: a long gap looks like a long gap
+  const times = seen.map(o => Date.parse(o.date)), span = times.length ? times[times.length - 1] - times[0] : 0;
+  const xs = times.map(t => span ? (t - times[0]) / span : 0.5);
+  let obsPart = '<p class="empty">No observations recorded.</p>', comments = '';
+  if (seen.length) {
+    obsPart = `<div class="empty">${day(seen[0].date)}${seen.length > 1 ? ' to ' + day(seen[seen.length - 1].date) : ''} · ${seen.length} day(s) with observations</div><div class="multiples">`
+      + d.items.map((item, row) => {
+          const color = ITEM_COLORS[row % ITEM_COLORS.length];
+          const values = seen.map(o => o.ratings[item.key]);
+          return `<div style="--row:${color};--tint:${color}24"><b>${esc(item.title)}</b>${values.every(v => v === null) ? `<div class="empty" style="height:${height.obs}px">not rated</div>`
+            : lineChart(cell, height.obs, xs, [{color, values, tips: seen.map((o, i) => `${day(o.date)}: ${values[i]}%`)}])}</div>`;
+        }).join('') + '</div>';
+    const notes = d.comments.slice(-3).reverse();
+    comments = notes.length ? '<h3>Latest comments</h3>' + notes.map(o => `<div class="comment"><b>${day(o.recorded_at.slice(0, 10))}:</b> ${esc(o.text)}</div>`).join('') : '';
+  }
+  $('#rpage').innerHTML = `<div class="head">${s.photo ? `<img src="/api/namegame/photo/${s.photo}" alt="Student photo">` : ''}
+      <div><div class="name">${esc(s.forename)} ${esc(s.surname)}</div><div>${esc(s.classes)} · Teacher ${esc(reportTeacher)}</div>
+      <div class="empty">Report date ${new Date().toLocaleDateString()}</div></div></div>
+    <h3>Test scores over time</h3>${testPart}<h3>Observations over time</h3>${obsPart}${comments}`;
+}
+const moveReport = to => { if (reportRoster.length) { reportAt = (to + reportRoster.length) % reportRoster.length; showReport(); } };
+$('#rprev').onclick = () => moveReport(reportAt - 1);
+$('#rnext').onclick = () => moveReport(reportAt + 1);
+$('#rstudent').onchange = e => moveReport(Number(e.target.value));
+$('#rteacher').onchange = e => loadReportRoster(e.target.value);
+$('#rclass').onchange = e => loadReportRoster(reportTeacher, e.target.value);
+$('#rprint').onclick = () => window.print();
+window.addEventListener('beforeprint', () => layoutReport(true));
+window.addEventListener('afterprint', () => layoutReport());
+$('#rclose').onclick = closeReport;
+// Back and forth between a student's observations and report, keeping the filters.
+$('#oreport').onclick = () => {
+  const s = roster[rosterAt]; if (!s || !discardOk()) return;
+  obsDirty = false; $('#obs').classList.remove('open'); openReport(obsTeacher, obsClass, s.school_id);
+};
+$('#robserve').onclick = () => {
+  const s = reportRoster[reportAt]; if (!s) return;
+  closeReport(); openObservations(reportTeacher, reportClass, s.school_id);
+};
+window.addEventListener('resize', () => layoutReport());
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeReport();
+  // left / right: previous / next student. A drop-down with the focus keeps its own arrow keys.
+  if (!$('#report').classList.contains('open') || e.target.tagName === 'SELECT' || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); moveReport(reportAt - 1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); moveReport(reportAt + 1); }
 });
 
 // Dropping a file anywhere else must not make the browser open it.

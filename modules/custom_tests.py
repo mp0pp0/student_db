@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +94,12 @@ def import_custom_test(
             test_id = found[0] if found else connection.execute(
                 "INSERT INTO Test (title) VALUES (?)", (title,)
             ).lastrowid
+
+            if "date" in columns:
+                dates = [r[columns["date"]].value for r in test_rows]
+                dates = sorted(d.date().isoformat() for d in dates if isinstance(d, datetime))
+                if dates:
+                    connection.execute("UPDATE Test SET taken_on=? WHERE test_id=?", (dates[0], test_id))
 
             question_ids: list[tuple[dict[str, Any], int]] = []
             for order, question in enumerate(questions, start=1):

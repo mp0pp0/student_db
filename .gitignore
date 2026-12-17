@@ -1,2 +1,4 @@
 markbook.db
 .venv/
+# database backups contain student data
+Backups/

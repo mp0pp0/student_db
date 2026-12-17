@@ -25,8 +25,12 @@ def classes(connection: sqlite3.Connection, teacher: str) -> list[str]:
     return [name for (name,) in rows if name]
 
 
-def students(connection: sqlite3.Connection, teacher: str, classname: str = ALL_CLASSES) -> tuple[list[dict[str, Any]], int]:
+def students(
+    connection: sqlite3.Connection, teacher: str, classname: str = ALL_CLASSES, require_photo: bool = True
+) -> tuple[list[dict[str, Any]], int]:
     """(cards, number left out for having no name or no photo).
+
+    With require_photo False every student is included.
 
     One card per student, however many of the teacher's classes they are in.
     ALL_CLASSES takes students from every one of those classes.
@@ -43,7 +47,9 @@ def students(connection: sqlite3.Connection, teacher: str, classname: str = ALL_
     found: dict[str, dict[str, Any]] = {}
     for row_id, school_id, row_class, payload, image_size in connection.execute(query + " ORDER BY id", values):
         data = json.loads(payload)
-        card = found.setdefault(str(school_id), {"forename": "", "surname": "", "classes": set(), "photo": None})
+        card = found.setdefault(
+            str(school_id), {"school_id": str(school_id), "forename": "", "surname": "", "classes": set(), "photo": None}
+        )
         card["forename"] = str(data.get("Forename") or "").strip() or card["forename"]
         card["surname"] = str(data.get("Surname") or "").strip() or card["surname"]
         card["classes"].add(row_class)
@@ -53,7 +59,7 @@ def students(connection: sqlite3.Connection, teacher: str, classname: str = ALL_
     cards = [
         {**card, "classes": ", ".join(sorted(card["classes"]))}
         for card in found.values()
-        if card["photo"] is not None and (card["forename"] or card["surname"])
+        if not require_photo or (card["photo"] is not None and (card["forename"] or card["surname"]))
     ]
     cards.sort(key=lambda c: (c["classes"], c["surname"].casefold(), c["forename"].casefold()))
     return cards, len(found) - len(cards)
