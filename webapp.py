@@ -346,7 +346,7 @@ def create_app() -> Flask:
 
     @web.get("/")
     def index():
-        return render_template("index.html", csrf_token=token)
+        return render_template("index.html", csrf_token=token, live_reload=bool(web.config.get("LIVE_RELOAD")))
 
     @web.get("/api/menu")
     def api_menu():
@@ -666,8 +666,21 @@ def serve(host: str = "127.0.0.1", port: int = 5000, reload: bool = False) -> No
     if reload:
         os.environ[TOKEN_VARIABLE] = web.extensions["csrf_token"]
         web.config["TEMPLATES_AUTO_RELOAD"] = True
+        web.config["LIVE_RELOAD"] = True  # open pages check for a restart and refresh themselves
         print("Auto-restart is on: the server restarts when the code changes (a running job is lost).")
-    web.run(host=host, port=port, threaded=True, use_reloader=reload, use_debugger=False)
+    web.run(host=host, port=port, threaded=True, use_reloader=reload, use_debugger=False,
+            extra_files=watched_files() if reload else None)
+
+
+def watched_files() -> list[str]:
+    """Page files that also restart the server, besides the Python modules.
+
+    config/ is left out: the app writes config.json itself (e.g. DEV on/off).
+    New files are only watched from the next restart.
+    """
+    here = Path(__file__).resolve().parent
+    files = [*(here / "templates").rglob("*"), *(here / "static").rglob("*")]
+    return [str(f) for f in files if f.is_file() and "__pycache__" not in f.parts]
 
 
 def main(argv: list[str] | None = None) -> int:

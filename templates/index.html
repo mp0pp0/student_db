@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf-token" content="{{ csrf_token }}">
+<meta name="live-reload" content="{{ 'on' if live_reload else '' }}">
 <title>Markbook</title>
 <link rel="stylesheet" href="/static/vendor/tom-select/tom-select.default.min.css">
 <style>
@@ -295,6 +296,11 @@ async function api(path, opts = {}) {
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
   if (!res.ok) throw new Error(data?.error || res.statusText);
   return data;
+}
+// Auto-restart on: ask the server now and then, so a restart (a code or page change)
+// refreshes this page without a click. api() does the refresh, never over unsaved typing.
+if (document.querySelector('meta[name=live-reload]').content) {
+  setInterval(() => { if (!document.hidden) api('/api/state').catch(() => {}); }, 2000);  // fails quietly while restarting
 }
 let toastTimer;
 function toast(msg, err = false) {

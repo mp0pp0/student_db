@@ -1972,7 +1972,6 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
         "Config/Init",
         [
             ("config.db", "DB Management"),
-            ("config.db.checkimages", "Check image count in exported workbook"),
             ("config.mode.dev", "DEV mode [{dev}]"),
             ("config.mode.debug", "DEBUG mode [{debug}]"),
             ("config.init", "Init"),
@@ -2023,7 +2022,6 @@ DESCRIPTIONS: dict[str, str] = {
     "config.db.clearclass": "Delete the student records of one of the active teacher's classes, after confirmation.",
     "config.db.clear": "Delete ALL student records, every class and teacher, after confirmation. Test results and observations are kept.",
     "config.db.exportzip": "Save the whole database, with a CSV of each table, to a zip file in the backups folder.",
-    "config.db.checkimages": "Not working yet: it asks for a workbook but does not count its images.",
     "config.mode.dev": "DEV mode leaves imported files where they are instead of moving them to 'processed'.",
     "config.mode.dev.on": "Leave imported files where they are.",
     "config.mode.dev.off": "Move imported files to the 'processed' folder.",
@@ -2077,7 +2075,6 @@ ACTIONS: dict[str, str] = {
     "config.db.renameclass": "action_rename_class",
     "config.db.rollover": "action_rollover",
     "config.db.compact": "action_check_compact",
-    "config.db.checkimages": "action_check_images",
     "config.mode.dev.on": "action_dev_on",
     "config.mode.dev.off": "action_dev_off",
     "config.mode.debug.on": "action_debug_on",
@@ -2295,12 +2292,6 @@ def action_export_zip() -> None:
 def action_init_database() -> None:
     ensure_database()
     print(f"Database ready: {DB_PATH}")
-
-
-def action_check_images() -> None:
-    input(f"Workbook path [{DEFAULT_EXPORT_FILE}]: ")
-    connection = sqlite3.connect(DB_PATH)
-    connection.close()
 
 
 def action_dev_on() -> None:
