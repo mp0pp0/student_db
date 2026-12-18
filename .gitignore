@@ -2,3 +2,6 @@ markbook.db
 .venv/
 # database backups contain student data
 Backups/
+StudentSISData/Export/CurrentTeacher/SingleSheetForAllClasses/test.xlsx
+StudentTestData/Export/StudentCollated/export_collated)results.xlsx
+
