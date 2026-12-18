@@ -26,5 +26,12 @@
     "config.db.exportzip": "Backups",
     "studenttestdata.export.testtemplate": "StudentTestData/Export/TestSheets"
   },
-  "processed_subfolder": "processed"
+  "processed_subfolder": "processed",
+  "ancillary_columns": [
+    "SEND Star",
+    "Area of Concern/Difficulty",
+    "Access Arrangement",
+    "Reasonable Adjustments",
+    "Individual Needs Profile Flag"
+  ]
 }

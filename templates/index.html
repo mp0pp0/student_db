@@ -61,7 +61,23 @@
   #game .bar h2 { margin: 0; font-size: 16px; }
   #game .bar .spacer { flex: 1; }
   #game .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; }
-  #gcard { flex: 1; min-height: 0; max-height: 460px; width: min(360px, 90vw); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; cursor: pointer; }
+  #game .deck { flex: 1; min-height: 0; max-height: 460px; width: 100%; display: flex; justify-content: center; gap: 14px; }
+  #ganc { flex: 0 1 560px; min-width: 0; overflow: auto; margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 12px 16px; }
+  #ganc[hidden] { display: none; }
+  #ganc dt { color: var(--muted); font-size: 12px; }
+  #ganc dd { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #ganc dd + dd { border-top: 1px dashed var(--line); padding-top: 4px; }
+  @media (max-width: 760px) { #game .deck { flex-direction: column; align-items: center; max-height: none; } #game #gcard { flex: 1 1 0; } #ganc { flex: 0 1 45%; width: 100%; } }
+  #anc { position: fixed; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 9; }
+  #anc.open { display: flex; }
+  #anc .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #anc .bar h2 { margin: 0; font-size: 16px; }
+  #anc .spacer { flex: 1; }
+  #anc .sheet { flex: 1; min-height: 0; overflow: auto; padding: 18px; }
+  #anclist { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; margin-top: 12px; }
+  #anclist label { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+  #anclist label span:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #gcard { flex: none; min-height: 0; width: min(360px, 90vw); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; cursor: pointer; }
   #gcard img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
   #gnames { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; justify-content: center; }
   #gnames[hidden], #gnamehint[hidden] { display: none; }
@@ -235,7 +251,7 @@
     <label>Class <select id="rclass"></select></label>
     <label>Student <select id="rstudent"></select></label>
     <button class="btn secondary" id="rprev">Previous</button><button class="btn secondary" id="rnext">Next</button>
-    <span class="spacer"></span><button class="btn secondary" id="robserve" title="This student's observations">← Observations</button><button class="btn" id="rprint">Print / save PDF</button><button class="btn secondary" id="rprintmulti" title="Print the reports for every student in the classes you choose">Print multiple…</button><button class="btn secondary" id="rclose">Close (Esc)</button></div>
+    <span class="spacer"></span><button class="btn secondary" id="rdata" title="This student's photo, names and data">Student Data</button><button class="btn secondary" id="robserve" title="This student's observations">Observations</button><button class="btn" id="rprint">Print / save PDF</button><button class="btn secondary" id="rprintmulti" title="Print the reports for every student in the classes you choose">Print multiple…</button><button class="btn secondary" id="rclose">Close (Esc)</button></div>
   <div class="scroll"><div id="rpage" class="rsheet"></div><div id="rbatch"></div></div>
 </div>
 <div id="rmulti" role="dialog" aria-modal="true" aria-labelledby="rmtitle">
@@ -254,7 +270,7 @@
     <label>Student <select id="ostudent"></select></label>
     <button class="btn secondary" id="oprev" title="←">Previous</button><button class="btn secondary" id="onext" title="→">Next</button>
     <span class="spacer"></span><span class="empty" id="ostatus"></span>
-    <button class="btn secondary" id="oreport" title="This student's report">Report →</button><button class="btn" id="osave">Save</button><button class="btn secondary" id="oclose">Close (Esc)</button></div>
+    <button class="btn secondary" id="odata" title="This student's photo, names and data">Student Data</button><button class="btn secondary" id="oreport" title="This student's report">Report</button><button class="btn" id="osave">Save</button><button class="btn secondary" id="oclose">Close (Esc)</button></div>
   <div class="sheet"><div id="owho"></div>
     <form id="oform">
       <label for="ocomments"><h3>Add a comment</h3></label><textarea id="ocomments" maxlength="10000" placeholder="Saved with today's date"></textarea>
@@ -263,15 +279,17 @@
     </form>
   </div>
 </div>
-<div id="game" role="dialog" aria-modal="true" aria-label="Student Name">
-  <div class="bar"><h2>Student Name</h2>
+<div id="game" role="dialog" aria-modal="true" aria-label="Student Data">
+  <div class="bar"><h2>Student Data</h2>
     <label>Teacher <select id="gteacher"></select></label>
     <label>Class <select id="gclass"></select></label>
     <label><input type="checkbox" id="gboth"> Show name with photo</label>
+    <label><input type="checkbox" id="gshowanc"> Show ancillary data</label>
     <span class="empty" id="gcount"></span><span class="spacer"></span>
+    <button class="btn secondary" id="gobserve" title="This student's observations">Observations</button><button class="btn secondary" id="greport" title="This student's report">Report</button>
     <button class="btn secondary" id="gclose">Close (Esc)</button></div>
   <div class="stage">
-    <button id="gcard" aria-live="polite" title="Flip the card (↑ or Space)"></button>
+    <div class="deck"><button id="gcard" aria-live="polite" title="Flip the card (↑ or Space)"></button><dl id="ganc" aria-label="Ancillary data" hidden></dl></div>
     <div class="row"><button class="btn secondary" id="gflip" title="↑">Flip</button><button class="btn" id="gprev" title="←">Previous</button><button class="btn" id="gnext" title="→">Next</button><button class="btn" id="grandom" title="↓ or R">Random</button></div>
     <p class="empty" id="gnamehint">Flip the card to add a preferred name or phonetic spelling.</p>
     <form id="gnames" hidden>
@@ -280,6 +298,14 @@
       <button class="btn" id="gsave" disabled>Save</button>
     </form>
   </div>
+</div>
+<div id="anc" role="dialog" aria-modal="true" aria-label="DB Ancillary Data">
+  <div class="bar"><h2>DB Ancillary Data</h2>
+    <button class="btn secondary" id="ancall">Select all</button><button class="btn secondary" id="ancnone">Clear</button>
+    <span class="spacer"></span><span class="empty" id="ancstatus"></span>
+    <button class="btn" id="ancsave" disabled>Save</button><button class="btn secondary" id="ancclose">Close (Esc)</button></div>
+  <div class="sheet"><div class="empty">Tick the student table columns to show on the Student Data page. They are saved as "ancillary_columns" in config.json; change the order there.</div>
+    <div id="anclist"></div></div>
 </div>
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Workbook preview">
   <div class="card"><div class="bar"><h2 id="vtitle"></h2><a class="btn secondary" id="vdl" download>Download</a><button class="btn secondary" id="vclose">Close (Esc)</button></div>
@@ -304,7 +330,7 @@ async function api(path, opts = {}) {
   // The server restarted since this page loaded: its menu and codes may have changed.
   const now = res.headers.get('X-Markbook-Build');
   // never reload over unsaved typing
-  if (build && now && now !== build && !unsaved() && !namesUnsaved()) { location.reload(); return new Promise(() => {}); }
+  if (build && now && now !== build && !unsaved() && !namesUnsaved() && !ancUnsaved()) { location.reload(); return new Promise(() => {}); }
   build = build || now;
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
   if (!res.ok) throw new Error(data?.error || res.statusText);
@@ -419,6 +445,7 @@ function activate(code) {
     render(); return;
   }
   if (n.game) { selected = code; render(); $('#panel').className = ''; openGame(); return; }
+  if (n.ancillary) { selected = code; render(); $('#panel').className = ''; openAncillary(); return; }
   if (n.report) { selected = code; render(); $('#panel').className = ''; openReport(); return; }
   if (n.observe) { selected = code; render(); $('#panel').className = ''; openObservations(); return; }
   selected = code; render(); openPanel(n);
@@ -678,7 +705,7 @@ $('#teacher').onchange = e => e.target.value && setTeacher(e.target.value);
 
 // ---- name game ----------------------------------------------------------
 let cards = [], cardAt = 0, showName = false;
-async function openGame() { $('#game').classList.add('open'); await loadCards(); $('#gnext').focus(); }
+async function openGame(teacher, classname, student) { $('#game').classList.add('open'); cards = []; showCard(); await loadCards(teacher, classname, student); $('#gnext').focus(); }
 function closeGame() { if (leaveNames()) $('#game').classList.remove('open'); }
 // The name fields belong to the card namesFor; they are refilled when another card is shown.
 let gameTeacher = '', gameClass = '*', namesFor = null;
@@ -696,20 +723,23 @@ async function saveNames() {
     if (namesFor === c) { namesFor = null; showCard(); }
   } catch (e) { toast(e.message, true); }
 }
-async function loadCards(teacher = '', classname = '*') {
+async function loadCards(teacher = '', classname = '*', student = '') {
   try {
     const d = await api('/api/namegame?' + new URLSearchParams({teacher, class: classname}));
     const option = (value, label, chosen) => `<option value="${esc(value)}" ${value === chosen ? 'selected' : ''}>${esc(label)}</option>`;
     $('#gteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
     $('#gclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
-    gameTeacher = d.teacher; gameClass = d.classname; cards = d.students; cardAt = 0; showName = false;
+    gameTeacher = d.teacher; gameClass = d.classname; cards = d.students;
+    const at = cards.findIndex(c => c.school_id === student);
+    cardAt = Math.max(0, at); showName = at >= 0;  // opened for one student: no need to hide who it is
+    if (student && at < 0) toast('That student has no photo, so they are not on this page.', true);
     $('#gcount').dataset.out = d.left_out ? ` · ${d.left_out} without a photo or name left out` : '';
     showCard();
   } catch (e) { toast(e.message, true); }
 }
 function showCard() {
   const c = cards[cardAt], card = $('#gcard'), both = $('#gboth').checked;
-  ['#gprev', '#gnext', '#grandom'].forEach(id => $(id).disabled = !c);
+  ['#gprev', '#gnext', '#grandom', '#gobserve', '#greport'].forEach(id => $(id).disabled = !c);
   $('#gflip').disabled = !c || both;
   $('#gcount').textContent = (c ? `${cardAt + 1} of ${cards.length}` : 'No students with photos') + ($('#gcount').dataset.out || '');
   if (!c) card.innerHTML = '<span class="empty">Nothing to show for these filters.</span>';
@@ -723,6 +753,22 @@ function showCard() {
   // only beside the name: on the photo side they would give the answer away
   $('#gnames').hidden = !c || !(both || showName); $('#gnamehint').hidden = !c || both || showName;
   $('#gsave').disabled = !namesUnsaved();
+  showAncillary(c);
+}
+// The chosen student table columns beside the card. Only asked for while the box is ticked.
+let ancFor = null;
+async function showAncillary(c) {
+  const box = $('#ganc');
+  box.hidden = !c || !$('#gshowanc').checked;
+  if (box.hidden) { ancFor = null; box.innerHTML = ''; return; }
+  if (c === ancFor) return;  // only flipped
+  ancFor = c; box.innerHTML = '<dt>Loading…</dt>'; box.scrollTop = 0;
+  try {
+    const d = await api(`/api/namegame/ancillary/${encodeURIComponent(c.school_id)}?` + new URLSearchParams({teacher: gameTeacher}));
+    if (ancFor !== c) return;  // moved on while loading
+    box.innerHTML = d.columns.map(col => `<dt>${esc(col.name)}</dt>` + (col.values.length ? col.values : ['–']).map(v => `<dd>${esc(v)}</dd>`).join('')).join('')
+      || '<dt>No columns chosen yet. Choose them in Config/Init &gt; DB Ancillary Data.</dt>';
+  } catch (e) { if (ancFor === c) { box.innerHTML = `<dt>${esc(e.message)}</dt>`; ancFor = null; } }
 }
 function flipCard() { if (cards.length && !$('#gboth').checked) { showName = !showName; showCard(); } }
 function nextCard() { if (cards.length && leaveNames()) { cardAt = (cardAt + 1) % cards.length; showName = false; showCard(); } }
@@ -736,6 +782,7 @@ $('#gcard').onclick = flipCard; $('#gflip').onclick = flipCard; $('#gprev').oncl
 $('#gclose').onclick = closeGame;
 $('#gnames').onsubmit = e => { e.preventDefault(); saveNames(); };
 $('#gnames').oninput = () => $('#gsave').disabled = !namesUnsaved();
+$('#gshowanc').onchange = () => showAncillary(cards[cardAt]);
 $('#gboth').onchange = () => { showName = false; showCard(); };
 $('#gteacher').onchange = e => { if (leaveNames()) loadCards(e.target.value); else e.target.value = gameTeacher; };
 $('#gclass').onchange = e => { if (leaveNames()) loadCards(gameTeacher, e.target.value); else e.target.value = gameClass; };
@@ -750,6 +797,39 @@ window.addEventListener('keydown', e => {
   else if (e.key.toLowerCase() === 'r') randomCard();
   else if (e.key === ' ' && !['BUTTON', 'INPUT'].includes(e.target.tagName)) { e.preventDefault(); flipCard(); }  // those handle Space themselves
 });
+
+// ---- ancillary data: which columns to show ------------------------------
+const ancBoxes = () => [...document.querySelectorAll('#anclist input')];
+const ancUnsaved = () => ancBoxes().some(i => i.checked !== i.defaultChecked);
+function ancChanged() {
+  $('#ancsave').disabled = !ancUnsaved();
+  $('#ancstatus').textContent = `${ancBoxes().filter(i => i.checked).length} chosen` + (ancUnsaved() ? ' · unsaved changes' : '');
+}
+async function openAncillary() {
+  $('#anc').classList.add('open'); $('#anclist').innerHTML = ''; ancChanged();
+  try {
+    const d = await api('/api/ancillary');
+    $('#anclist').innerHTML = d.columns.map(c => `<label><input type="checkbox" value="${esc(c.name)}" ${c.chosen ? 'checked' : ''}><span>${esc(c.name)}</span>
+      <span class="empty">${c.students === null ? 'not in the database' : c.students ? `${c.students} student${c.students === 1 ? '' : 's'}` : 'empty'}</span></label>`).join('')
+      || '<div class="empty">No student records yet. Import a markbook first.</div>';
+    ancChanged();
+  } catch (e) { toast(e.message, true); }
+}
+function closeAncillary() {
+  if (ancUnsaved() && !confirm('Discard the unsaved changes?')) return;
+  $('#anclist').innerHTML = ''; $('#anc').classList.remove('open');
+}
+async function saveAncillary() {
+  try {
+    await api('/api/ancillary', {method: 'POST', json: {columns: ancBoxes().filter(i => i.checked).map(i => i.value)}});
+    ancBoxes().forEach(i => i.defaultChecked = i.checked); ancChanged(); toast('Saved to config.json.');
+  } catch (e) { toast(e.message, true); }
+}
+$('#anclist').onchange = ancChanged;
+$('#ancsave').onclick = saveAncillary; $('#ancclose').onclick = closeAncillary;
+$('#ancall').onclick = () => { ancBoxes().forEach(i => i.checked = true); ancChanged(); };
+$('#ancnone').onclick = () => { ancBoxes().forEach(i => i.checked = false); ancChanged(); };
+window.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#anc').classList.contains('open')) closeAncillary(); });
 
 // ---- observations -------------------------------------------------------
 let roster = [], rosterAt = 0, obsItems = [], obsDirty = false, obsTeacher = '', obsClass = '*';
@@ -781,7 +861,7 @@ function listStudents() {
 async function showStudent() {
   const s = roster[rosterAt];
   listStudents(); setDirty(false);
-  ['#oprev', '#onext', '#ocomments', '#oreport'].forEach(id => $(id).disabled = !s);
+  ['#oprev', '#onext', '#ocomments', '#oreport', '#odata'].forEach(id => $(id).disabled = !s);
   if (!s) { $('#owho').innerHTML = '<p class="empty">No students for these filters.</p>'; $('#oratings').innerHTML = ''; $('#ohistory').innerHTML = ''; $('#ocomments').value = ''; $('#ostatus').textContent = ''; return; }
   $('#owho').innerHTML = (s.photo ? `<img src="/api/namegame/photo/${s.photo}" alt="Student photo">` : '<p class="empty">No photo</p>')
     + `<div class="name">${esc(s.forename)} ${esc(s.surname)}</div><div class="empty">${esc(s.classes)}</div>`;
@@ -879,7 +959,7 @@ window.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') { e.preventDefault(); moveStudent(rosterAt - 1); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); moveStudent(rosterAt + 1); }
 });
-window.addEventListener('beforeunload', e => { if (unsaved() || namesUnsaved()) e.preventDefault(); });
+window.addEventListener('beforeunload', e => { if (unsaved() || namesUnsaved() || ancUnsaved()) e.preventDefault(); });
 
 // ---- student report ------------------------------------------------------
 let reportRoster = [], reportAt = 0, reportTeacher = '', reportClass = '*', reportClasses = [];
@@ -898,7 +978,7 @@ async function loadReportRoster(teacher = '', classname = '*', student = '') {
 async function showReport() {
   const s = reportRoster[reportAt];
   $('#rstudent').innerHTML = reportRoster.map((x, i) => `<option value="${i}" ${i === reportAt ? 'selected' : ''}>${esc(`${x.surname}, ${x.forename}`)}</option>`).join('');
-  ['#rprev', '#rnext', '#rprint', '#robserve'].forEach(id => $(id).disabled = !s);
+  ['#rprev', '#rnext', '#rprint', '#robserve', '#rdata'].forEach(id => $(id).disabled = !s);
   $('#rprintmulti').disabled = !reportClasses.length;
   if (!s) { shownReport = null; $('#rpage').innerHTML = '<p class="empty">No students for these filters.</p>'; return; }
   shownReport = null; $('#rpage').innerHTML = '<p class="empty">Loading…</p>';
@@ -1066,15 +1146,22 @@ $('#rmall').onclick = () => document.querySelectorAll('#rmlist input').forEach(i
 $('#rmnone').onclick = () => document.querySelectorAll('#rmlist input').forEach(i => i.checked = false);
 $('#rmulti').onclick = e => { if (e.target.id === 'rmulti') closePrintMultiple(); };  // click outside the card
 $('#rclose').onclick = closeReport;
-// Back and forth between a student's observations and report, keeping the filters.
-$('#oreport').onclick = () => {
+// Between one student's data, observations and report, keeping the filters.
+function leaveObservationsTo(open) {
   const s = roster[rosterAt]; if (!s || !discardOk()) return;
-  obsDirty = false; $('#obs').classList.remove('open'); openReport(obsTeacher, obsClass, s.school_id);
-};
-$('#robserve').onclick = () => {
+  obsDirty = false; $('#ohistory').innerHTML = ''; $('#obs').classList.remove('open'); open(obsTeacher, obsClass, s.school_id);
+}
+function leaveReportTo(open) {
   const s = reportRoster[reportAt]; if (!s) return;
-  closeReport(); openObservations(reportTeacher, reportClass, s.school_id);
-};
+  closeReport(); open(reportTeacher, reportClass, s.school_id);
+}
+function leaveGameTo(open) {
+  const c = cards[cardAt]; if (!c || !leaveNames()) return;
+  $('#game').classList.remove('open'); open(gameTeacher, gameClass, c.school_id);
+}
+$('#oreport').onclick = () => leaveObservationsTo(openReport); $('#odata').onclick = () => leaveObservationsTo(openGame);
+$('#robserve').onclick = () => leaveReportTo(openObservations); $('#rdata').onclick = () => leaveReportTo(openGame);
+$('#greport').onclick = () => leaveGameTo(openReport); $('#gobserve').onclick = () => leaveGameTo(openObservations);
 window.addEventListener('resize', () => layoutReport());
 window.addEventListener('keydown', e => {
   if (multiOpen()) { if (e.key === 'Escape') closePrintMultiple(); return; }

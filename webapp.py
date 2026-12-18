@@ -30,7 +30,7 @@ from openpyxl import load_workbook
 from werkzeug.security import safe_join
 
 import app as markbook
-from modules import name_game, observations, report, student_names
+from modules import ancillary, name_game, observations, report, student_names
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
@@ -290,6 +290,8 @@ def menu_tree() -> dict[str, Any]:
             result["observe"] = True  # opens the observations form
         if code == "student.report":
             result["report"] = True
+        if code == "config.ancillary":
+            result["ancillary"] = True  # opens the page for choosing columns
         if code == "studenttestdata.export.testtemplate":
             result["testform"] = True  # asks for a class and a test name before running
         if code in markbook.MENUS:
@@ -563,6 +565,49 @@ def create_app() -> Flask:
                 abort(400, str(exc))
         finally:
             connection.close()
+
+    @web.get("/api/namegame/ancillary/<school_id>")
+    def api_student_ancillary(school_id: str):
+        teacher = request.args.get("teacher") or markbook.ACTIVE_TEACHER
+        connection = database()
+        try:
+            check_student(connection, school_id, teacher)
+            return jsonify(columns=ancillary.student_values(connection, school_id, teacher, saved_columns()))
+        finally:
+            connection.close()
+
+    def saved_columns() -> list[str]:
+        try:
+            return markbook.ancillary_columns()
+        except ValueError as exc:  # also a typing mistake that stops config.json being valid JSON
+            abort(400, f"config.json: {exc}")
+
+    @web.get("/api/ancillary")
+    def api_ancillary():
+        """Every column that can be chosen. A saved one that is not in the database is listed too."""
+        connection = database()
+        try:
+            columns = ancillary.columns(connection)
+        finally:
+            connection.close()
+        saved, known = saved_columns(), {column["name"] for column in columns}
+        columns += [{"name": name, "students": None} for name in saved if name not in known]
+        return jsonify(columns=[{**column, "chosen": column["name"] in saved} for column in columns])
+
+    @web.post("/api/ancillary")
+    def api_save_ancillary():
+        chosen = (request.get_json(silent=True) or {}).get("columns")
+        connection = database()
+        try:
+            available = [column["name"] for column in ancillary.columns(connection)]
+        finally:
+            connection.close()
+        saved = saved_columns()
+        if not isinstance(chosen, list) or not all(isinstance(n, str) and (n in available or n in saved) for n in chosen):
+            abort(400, "Unknown column.")
+        columns = ancillary.in_order(chosen, saved, available)
+        markbook.save_config_value("ancillary_columns", columns)
+        return jsonify(saved=columns)
 
     @web.get("/api/namegame/photo/<int:row_id>")
     def api_name_game_photo(row_id: int):

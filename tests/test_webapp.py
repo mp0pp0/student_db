@@ -1,4 +1,5 @@
 import io
+import json
 import time
 
 import pytest
@@ -620,3 +621,56 @@ def test_preferred_names_are_saved_exported_and_ignored_on_import(client, tmp_pa
     client.post(url, json={"preferred_name": "", "phonetic_spelling": " "}, headers=client.csrf)  # blank removes it
     assert connection.execute("SELECT COUNT(*) FROM student_names").fetchone()[0] == 0
     connection.close()
+
+
+def test_ancillary_columns_are_chosen_saved_and_collated(client, monkeypatch, tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"DEV": false, "ancillary_columns": ["Typed"]}', encoding="utf-8")
+    monkeypatch.setattr(app, "CONFIG_PATH", path)
+    monkeypatch.setattr(app, "CONFIG", {"DEV": False})
+    monkeypatch.setattr(app, "DEV", False)
+    connection = app.ensure_database()
+    rows = [("1", "10A", "MZP", "Red", 103.0), ("1", "10B", "MZP", "Blue", 103.0), ("1", "10C", "DFB", "Green", 1), ("2", "10A", "MZP", None, None)]
+    for number, (pk, classname, teacher, house, score) in enumerate(rows):
+        connection.execute(
+            "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, source_workbook, source_sheet, "
+            "source_row, row_data_json, imported_at) VALUES (?, ?, ?, 'd', 'w', 's', ?, ?, 'now')",
+            (pk, classname, teacher, number, json.dumps({"House": house, "Score": score, "column_1": None, "Homework": None})),
+        )
+    connection.commit()
+    connection.close()
+
+    def listed():
+        return {c["name"]: (c["students"], c["chosen"]) for c in client.get("/api/ancillary").get_json()["columns"]}
+
+    found = listed()
+    assert found["House"] == (1, False) and found["classname"] == (2, False) and found["Homework"] == (0, False)
+    assert found["Typed"] == (None, True)  # typed into the file, but no such column
+    assert not {"column_1", "image_data", "row_data_json"} & set(found)
+
+    def save(columns):
+        return client.post("/api/ancillary", json={"columns": columns}, headers=client.csrf)
+
+    assert save(["Nonsense"]).status_code == 400 and save("House").status_code == 400
+    assert save(["classname", "Score", "House"]).get_json() == {"saved": ["House", "Score", "classname"]}
+    assert json.loads(path.read_text(encoding="utf-8")) == {"DEV": False, "ancillary_columns": ["House", "Score", "classname"]}
+
+    url = "/api/namegame/ancillary/1?teacher=MZP"
+    assert client.get(url).get_json()["columns"] == [
+        {"name": "House", "values": ["Red", "Blue"]}, {"name": "Score", "values": ["103"]}, {"name": "classname", "values": ["10A", "10B"]},
+    ]
+    assert client.get("/api/namegame/ancillary/9?teacher=MZP").status_code == 404
+
+    # edited by hand: used at once, in that order, and not lost when a running program saves another setting
+    path.write_text('{"DEV": false, "ancillary_columns": ["Score", "House"]}', encoding="utf-8")
+    app.set_config_flag("DEV", True)
+    assert [c["name"] for c in client.get(url).get_json()["columns"]] == ["Score", "House"]
+    assert json.loads(path.read_text(encoding="utf-8"))["DEV"] is True
+
+    answers = iter(["99", "1 2", "s"])  # the terminal menu: House and Score off
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    app.action_ancillary()
+    assert app.ancillary_columns() == []
+
+    path.write_text('{"ancillary_columns": [', encoding="utf-8")
+    assert client.get(url).status_code == 400 and "config.json" in client.get(url).get_json()["error"]

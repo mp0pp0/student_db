@@ -27,7 +27,7 @@ import xlsxwriter
 from xlsxwriter.image import Image as ExcelPicture
 from openpyxl import load_workbook
 
-from modules import backup, custom_tests, db_admin, name_game, student_names, test_export, test_template
+from modules import ancillary, backup, custom_tests, db_admin, name_game, student_names, test_export, test_template
 from modules.change_tracking import (
     backfill_row_hashes,
     compound_key,
@@ -942,16 +942,29 @@ def print_change_preview(result: dict[str, Any]) -> None:
         print(f"{action.upper()} ({change['TeacherCode']}, {change['StudentPK']}): {change['changes']}")
 
 
-def save_config() -> None:
-    with CONFIG_PATH.open("w", encoding="utf-8") as config_file:
-        json.dump(CONFIG, config_file, indent=2)
-        config_file.write("\n")
+def save_config_value(name: str, value: Any) -> None:
+    """Change one setting in config.json.
+
+    The file is read again first, so edits made to it since this program started are kept.
+    """
+    config = load_config() if CONFIG_PATH.exists() else dict(CONFIG)
+    config[name] = value
+    text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+    CONFIG_PATH.write_text(text, encoding="utf-8")
+    CONFIG[name] = value
+
+
+def ancillary_columns() -> list[str]:
+    """The "ancillary_columns" setting, read from the file each time so that editing it there works at once."""
+    value = (load_config() if CONFIG_PATH.exists() else CONFIG).get("ancillary_columns", [])
+    if not isinstance(value, list) or not all(isinstance(name, str) and name.strip() for name in value):
+        raise ValueError("Configuration value 'ancillary_columns' must be a list of column names")
+    return list(dict.fromkeys(value))
 
 
 def set_config_flag(name: str, value: bool) -> None:
     global DEV, DEBUG
-    CONFIG[name] = value
-    save_config()
+    save_config_value(name, value)
     if name == "DEV":
         DEV = value
     elif name == "DEBUG":
@@ -1939,7 +1952,7 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "student": (
         "Student",
         [
-            ("student.namegame", "Student Name"),
+            ("student.namegame", "Student Data"),
             ("student.observations", "Observations"),
             ("student.report", "Report"),
         ],
@@ -1974,6 +1987,7 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
         "Config/Init",
         [
             ("config.db", "DB Management"),
+            ("config.ancillary", "DB Ancillary Data"),
             ("config.mode.dev", "DEV mode [{dev}]"),
             ("config.mode.debug", "DEBUG mode [{debug}]"),
             ("config.init", "Init"),
@@ -2012,6 +2026,7 @@ DESCRIPTIONS: dict[str, str] = {
     "config.init": "Optional set-up for this session.",
     "config.init.teacher": "Choose the active teacher for imports and exports. Applies until the program is closed.",
     "config": "Choose the teacher, look after the database and change program settings.",
+    "config.ancillary": "Choose the student table columns that Student Data shows as ancillary data. Saved in config.json.",
     "config.db.init": "Create the database and its tables if they do not exist.",
     "config.db": "Look after the database: set up, clear, tidy and back up.",
     "config.db.summary": "Count the student records, tests and observations in the database. Changes nothing.",
@@ -2066,6 +2081,7 @@ ACTIONS: dict[str, str] = {
     "studenttestdata.export.studentandbyquestiontestdata": "action_export_test_data",
     "studenttestdata.export.studentcollated": "action_export_collated",
     "studenttestdata.export.testtemplate": "action_test_template",
+    "config.ancillary": "action_ancillary",
     "config.db.init": "action_init_database",
     "config.db.clear": "action_clear_all",
     "config.db.clearclass": "action_clear_class",
@@ -2145,7 +2161,7 @@ def action_export_collated() -> None:
 
 
 def action_name_game() -> None:
-    print("Student Name shows photos, so it is only in the web interface (web.start).")
+    print("Student Data shows photos, so it is only in the web interface (web.start).")
 
 
 def action_observations() -> None:
@@ -2294,6 +2310,37 @@ def action_export_zip() -> None:
 def action_init_database() -> None:
     ensure_database()
     print(f"Database ready: {DB_PATH}")
+
+
+def action_ancillary() -> None:
+    connection = ensure_database()
+    try:
+        available = [column["name"] for column in ancillary.columns(connection)]
+    finally:
+        connection.close()
+    current = ancillary_columns()
+    names = available + [name for name in current if name not in available]
+    if not names:
+        print("No student records yet. Import a markbook first.")
+        return
+    chosen = set(current)
+    while True:
+        for number, name in enumerate(names, start=1):
+            print(f"  {number}. [{'x' if name in chosen else ' '}] {name}")
+        answer = input("Numbers to switch on or off, e.g. 3,5 (s to save, q to cancel): ").strip().lower()
+        if answer == "q":
+            print("Nothing was changed.")
+            return
+        if answer == "s":
+            columns = ancillary.in_order(list(chosen), current, names)
+            save_config_value("ancillary_columns", columns)
+            print(f"Saved {len(columns)} ancillary column(s) to {CONFIG_PATH}")
+            return
+        picks = answer.replace(",", " ").split()
+        if not picks or not all(p.isdigit() and 1 <= int(p) <= len(names) for p in picks):
+            print("Invalid selection.")
+            continue
+        chosen ^= {names[int(p) - 1] for p in picks}
 
 
 def action_dev_on() -> None:
