@@ -30,7 +30,7 @@ from openpyxl import load_workbook
 from werkzeug.security import safe_join
 
 import app as markbook
-from modules import name_game, observations, report
+from modules import name_game, observations, report, student_names
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
@@ -542,7 +542,25 @@ def create_app() -> Flask:
     def api_name_game():
         connection = database()
         try:
-            return jsonify(roster(connection))
+            data = roster(connection)
+            names = student_names.all_names(connection)
+            for student in data["students"]:
+                student.update(names.get(student["school_id"], student_names.BLANK))
+            return jsonify(data)
+        finally:
+            connection.close()
+
+    @web.post("/api/namegame/names/<school_id>")
+    def api_save_names(school_id: str):
+        payload = request.get_json(silent=True) or {}
+        connection = database()
+        try:
+            check_student(connection, school_id, str(payload.get("teacher") or markbook.ACTIVE_TEACHER))
+            try:
+                return jsonify(student_names.save(
+                    connection, school_id, payload.get("preferred_name"), payload.get("phonetic_spelling")))
+            except ValueError as exc:
+                abort(400, str(exc))
         finally:
             connection.close()
 
@@ -622,6 +640,7 @@ def create_app() -> Flask:
                 for card in name_game.students(connection, teacher, classname, require_photo=False)[0]
             }
             return jsonify(
+                preferred_name=student_names.all_names(connection).get(school_id, student_names.BLANK)["preferred_name"],
                 tests=report.test_results(connection, school_id, classmates),
                 observations=report.observation_history(connection, school_id, teacher),
                 comments=observations.comment_history(connection, school_id, teacher),

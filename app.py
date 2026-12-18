@@ -27,7 +27,7 @@ import xlsxwriter
 from xlsxwriter.image import Image as ExcelPicture
 from openpyxl import load_workbook
 
-from modules import backup, custom_tests, db_admin, name_game, test_export, test_template
+from modules import backup, custom_tests, db_admin, name_game, student_names, test_export, test_template
 from modules.change_tracking import (
     backfill_row_hashes,
     compound_key,
@@ -601,6 +601,7 @@ def export_all_rows(output_path: Path = DEFAULT_EXPORT_FILE, teacher_name: str |
             rows = connection.execute(
                 "SELECT * FROM markbook_rows WHERE status != 'DELETE' ORDER BY classname, source_row"
             ).fetchall()
+        names = student_names.all_names(connection)
     finally:
         connection.close()
 
@@ -619,7 +620,7 @@ def export_all_rows(output_path: Path = DEFAULT_EXPORT_FILE, teacher_name: str |
             "imported_at": row["imported_at"], "Photo": str(row["image_filename"] or ""),
             "_photo_blob": _normalise_image_bytes(row["image_data"]),
         }
-        record.update(payload)
+        record.update(student_names.add_to_export(payload, names.get(str(row["school_id"]))))
         data.append(record)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -656,6 +657,7 @@ def export_by_class(output_path: Path = CLASS_EXPORT_FILE, teacher_name: str | N
             rows = connection.execute(
                 "SELECT * FROM markbook_rows WHERE status != 'DELETE' ORDER BY classname, source_row"
             ).fetchall()
+        names = student_names.all_names(connection)
     finally:
         connection.close()
 
@@ -672,7 +674,7 @@ def export_by_class(output_path: Path = CLASS_EXPORT_FILE, teacher_name: str | N
             "status": row["status"], "imported_at": row["imported_at"],
             "Photo": str(row["image_filename"] or ""), "_photo_blob": _normalise_image_bytes(row["image_data"]),
         }
-        record.update(payload)
+        record.update(student_names.add_to_export(payload, names.get(str(row["school_id"]))))
         grouped[str(row["classname"])].append(record)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1937,7 +1939,7 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "student": (
         "Student",
         [
-            ("student.namegame", "Student Name Game"),
+            ("student.namegame", "Student Name"),
             ("student.observations", "Observations"),
             ("student.report", "Report"),
         ],
@@ -2017,7 +2019,7 @@ DESCRIPTIONS: dict[str, str] = {
     "config.db.restorestudent": "Remove the DELETE mark from one student's record.",
     "config.db.deletetest": "Delete one test and its marks, after confirmation and a backup.",
     "config.db.renameclass": "Change the name of one of the active teacher's classes. Use the same name in the markbook you import next.",
-    "config.db.rollover": "Back up, then clear all student records, test results and observations. You must type ROLLOVER.",
+    "config.db.rollover": "Back up, then clear all student records, preferred names, test results and observations. You must type ROLLOVER.",
     "config.db.compact": "Check the database for damage and, if it is sound, shrink the file.",
     "config.db.clearclass": "Delete the student records of one of the active teacher's classes, after confirmation.",
     "config.db.clear": "Delete ALL student records, every class and teacher, after confirmation. Test results and observations are kept.",
@@ -2036,7 +2038,7 @@ DESCRIPTIONS: dict[str, str] = {
     "student.report": "A one-page report on a student: test scores and observations over time.",
     "student.observations": "Record comments and percentage ratings about a student.",
     "student": "Activities about your students.",
-    "student.namegame": "Flashcards to learn names: a photo on the front, the name on the back. Filter by teacher and class.",
+    "student.namegame": "Flashcards to learn names, and where to record a student's preferred name and phonetic spelling. Filter by teacher and class.",
 }
 
 # Until a teacher is chosen, only these entries can be selected or run.
@@ -2143,7 +2145,7 @@ def action_export_collated() -> None:
 
 
 def action_name_game() -> None:
-    print("The Student Name Game shows photos, so it is only in the web interface (web.start).")
+    print("Student Name shows photos, so it is only in the web interface (web.start).")
 
 
 def action_observations() -> None:

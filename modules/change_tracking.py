@@ -13,7 +13,9 @@ KEY_FIELDS = {
     "TeacherCode", "Teacher", "TeacherName", "teachers_name",
     "ClassName", "classname",
 }
-METADATA_FIELDS = {"id", "classname", "record_date", "source_workbook", "source_sheet", "source_row", "row_data_json", "image_data", "image_mime_type", "image_filename", "image_sha256", "imported_at", "status", "row_hash", "deleted_at", "first_seen_at", "last_updated_at", "_photo_blob", "Photo"}
+METADATA_FIELDS = {"id", "classname", "record_date", "source_workbook", "source_sheet", "source_row", "row_data_json", "image_data", "image_mime_type", "image_filename", "image_sha256", "imported_at", "status", "row_hash", "deleted_at", "first_seen_at", "last_updated_at", "_photo_blob", "Photo",
+    # added to the exports from student_names; that table is the only place they are kept
+    "Preferred Name", "Phonetic Spelling"}
 
 
 def normalize_value(value: Any) -> Any:

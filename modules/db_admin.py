@@ -66,6 +66,7 @@ def summary(database: Path) -> None:
         if "student_observations" in tables:
             students = connection.execute("SELECT COUNT(DISTINCT school_id) FROM student_observations").fetchone()[0]
             print(f"  for {students} student(s)")
+        print(f"\nStudents with a preferred name or phonetic spelling: {_count(connection, 'student_names')}")
 
 
 def _tests(connection: sqlite3.Connection) -> list[tuple]:
@@ -181,15 +182,16 @@ def rename_class(database: Path, teacher: str, backup_first: BackupFirst) -> Non
 
 
 # children before parents, for the foreign keys
-ROLLOVER_TABLES = ("TestQuestionMark", "TestQuestion", "Test", "Student", "student_observations", "markbook_rows")
+ROLLOVER_TABLES = ("TestQuestionMark", "TestQuestion", "Test", "Student", "student_observations", "student_names", "markbook_rows")
 
 
 def rollover(database: Path, backup_first: BackupFirst) -> None:
     with closing(_open(database)) as connection:
         print(
             f"End of year removes {_count(connection, 'markbook_rows')} student record(s), "
-            f"{_count(connection, 'Test')} test(s) with their marks and "
-            f"{_count(connection, 'student_observations')} observation save(s), for every teacher."
+            f"{_count(connection, 'Test')} test(s) with their marks, "
+            f"{_count(connection, 'student_observations')} observation save(s), and the preferred names of "
+            f"{_count(connection, 'student_names')} student(s), for every teacher."
         )
         if input("Type ROLLOVER to go ahead (anything else cancels): ").strip() != "ROLLOVER":
             print("Nothing was deleted.")
@@ -200,7 +202,7 @@ def rollover(database: Path, backup_first: BackupFirst) -> None:
             for table in ROLLOVER_TABLES:
                 if table in present:
                     connection.execute(f"DELETE FROM {table}")
-        print("Cleared student records, test results and observations. Import history was kept.")
+        print("Cleared student records, preferred names, test results and observations. Import history was kept.")
 
 
 def check_and_compact(database: Path) -> None:

@@ -63,6 +63,11 @@
   #game .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; }
   #gcard { flex: 1; min-height: 0; max-height: 460px; width: min(360px, 90vw); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; cursor: pointer; }
   #gcard img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
+  #gnames { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; justify-content: center; }
+  #gnames[hidden], #gnamehint[hidden] { display: none; }
+  #gnames label { display: flex; flex-direction: column; gap: 4px; }
+  #gnames input { width: 220px; }
+  #gnamehint { margin: 0; }
   #gcard .who { font-size: 30px; font-weight: 700; text-align: center; }
   #obs { position: fixed; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 9; }
   #obs.open { display: flex; }
@@ -105,6 +110,8 @@
   .rsheet .head { display: flex; gap: 14px; align-items: center; border-bottom: 2px solid #1c2330; padding-bottom: 8px; }
   .rsheet .head img { width: 62px; height: 80px; object-fit: cover; border-radius: 6px; }
   .rsheet .head .name { font-size: 28px; font-weight: 700; }
+  .preferred { color: #d00000; }
+  @media (prefers-color-scheme: dark) { #gcard .preferred { color: #ff6b6b; } }  /* the report is always light */
   .rsheet svg { display: block; font: 12px system-ui, sans-serif; }
   .rsheet svg text { fill: #5b6577; } .rsheet svg text.val { fill: #1c2330; font-weight: 600; }
   .rsheet .key { display: flex; gap: 14px; color: #5b6577; }
@@ -256,8 +263,8 @@
     </form>
   </div>
 </div>
-<div id="game" role="dialog" aria-modal="true" aria-label="Student Name Game">
-  <div class="bar"><h2>Student Name Game</h2>
+<div id="game" role="dialog" aria-modal="true" aria-label="Student Name">
+  <div class="bar"><h2>Student Name</h2>
     <label>Teacher <select id="gteacher"></select></label>
     <label>Class <select id="gclass"></select></label>
     <label><input type="checkbox" id="gboth"> Show name with photo</label>
@@ -266,6 +273,12 @@
   <div class="stage">
     <button id="gcard" aria-live="polite" title="Flip the card (↑ or Space)"></button>
     <div class="row"><button class="btn secondary" id="gflip" title="↑">Flip</button><button class="btn" id="gprev" title="←">Previous</button><button class="btn" id="gnext" title="→">Next</button><button class="btn" id="grandom" title="↓ or R">Random</button></div>
+    <p class="empty" id="gnamehint">Flip the card to add a preferred name or phonetic spelling.</p>
+    <form id="gnames" hidden>
+      <label>Preferred name <input type="text" id="gpreferred" maxlength="100" autocomplete="off"></label>
+      <label>Phonetic spelling <input type="text" id="gphonetic" maxlength="100" autocomplete="off" placeholder="e.g. shi-VAWN"></label>
+      <button class="btn" id="gsave" disabled>Save</button>
+    </form>
   </div>
 </div>
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Workbook preview">
@@ -291,7 +304,7 @@ async function api(path, opts = {}) {
   // The server restarted since this page loaded: its menu and codes may have changed.
   const now = res.headers.get('X-Markbook-Build');
   // never reload over unsaved typing
-  if (build && now && now !== build && !unsaved()) { location.reload(); return new Promise(() => {}); }
+  if (build && now && now !== build && !unsaved() && !namesUnsaved()) { location.reload(); return new Promise(() => {}); }
   build = build || now;
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
   if (!res.ok) throw new Error(data?.error || res.statusText);
@@ -666,14 +679,30 @@ $('#teacher').onchange = e => e.target.value && setTeacher(e.target.value);
 // ---- name game ----------------------------------------------------------
 let cards = [], cardAt = 0, showName = false;
 async function openGame() { $('#game').classList.add('open'); await loadCards(); $('#gnext').focus(); }
-const closeGame = () => $('#game').classList.remove('open');
+function closeGame() { if (leaveNames()) $('#game').classList.remove('open'); }
+// The name fields belong to the card namesFor; they are refilled when another card is shown.
+let gameTeacher = '', gameClass = '*', namesFor = null;
+const namesUnsaved = () => !!namesFor && ($('#gpreferred').value !== namesFor.preferred_name || $('#gphonetic').value !== namesFor.phonetic_spelling);
+function leaveNames() {
+  if (namesUnsaved() && !confirm('Discard the unsaved names for this student?')) return false;
+  namesFor = null; return true;
+}
+async function saveNames() {
+  const c = namesFor; if (!c || !namesUnsaved()) return;
+  try {
+    const saved = await api(`/api/namegame/names/${encodeURIComponent(c.school_id)}`, {method: 'POST',
+      json: {teacher: gameTeacher, preferred_name: $('#gpreferred').value, phonetic_spelling: $('#gphonetic').value}});
+    Object.assign(c, saved); toast('Names saved.');
+    if (namesFor === c) { namesFor = null; showCard(); }
+  } catch (e) { toast(e.message, true); }
+}
 async function loadCards(teacher = '', classname = '*') {
   try {
     const d = await api('/api/namegame?' + new URLSearchParams({teacher, class: classname}));
     const option = (value, label, chosen) => `<option value="${esc(value)}" ${value === chosen ? 'selected' : ''}>${esc(label)}</option>`;
     $('#gteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
     $('#gclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
-    cards = d.students; cardAt = 0; showName = false;
+    gameTeacher = d.teacher; gameClass = d.classname; cards = d.students; cardAt = 0; showName = false;
     $('#gcount').dataset.out = d.left_out ? ` · ${d.left_out} without a photo or name left out` : '';
     showCard();
   } catch (e) { toast(e.message, true); }
@@ -685,27 +714,35 @@ function showCard() {
   $('#gcount').textContent = (c ? `${cardAt + 1} of ${cards.length}` : 'No students with photos') + ($('#gcount').dataset.out || '');
   if (!c) card.innerHTML = '<span class="empty">Nothing to show for these filters.</span>';
   else {
-    const name = `<div class="who">${esc(c.forename)} ${esc(c.surname)}</div><div class="empty">${esc(c.classes)}</div>`;
+    const name = `<div class="who">${fullName(c, c.preferred_name)}</div>`
+      + (c.phonetic_spelling ? `<div>Say: <b>${esc(c.phonetic_spelling)}</b></div>` : '') + `<div class="empty">${esc(c.classes)}</div>`;
     const photo = `<img src="/api/namegame/photo/${c.photo}" alt="${both ? 'Student photo' : 'Photo: who is this?'}">`;
     card.innerHTML = both ? photo + name : showName ? name : photo;
   }
+  if (c && c !== namesFor) { namesFor = c; $('#gpreferred').value = c.preferred_name; $('#gphonetic').value = c.phonetic_spelling; }
+  // only beside the name: on the photo side they would give the answer away
+  $('#gnames').hidden = !c || !(both || showName); $('#gnamehint').hidden = !c || both || showName;
+  $('#gsave').disabled = !namesUnsaved();
 }
 function flipCard() { if (cards.length && !$('#gboth').checked) { showName = !showName; showCard(); } }
-function nextCard() { if (cards.length) { cardAt = (cardAt + 1) % cards.length; showName = false; showCard(); } }
-function prevCard() { if (cards.length) { cardAt = (cardAt - 1 + cards.length) % cards.length; showName = false; showCard(); } }
+function nextCard() { if (cards.length && leaveNames()) { cardAt = (cardAt + 1) % cards.length; showName = false; showCard(); } }
+function prevCard() { if (cards.length && leaveNames()) { cardAt = (cardAt - 1 + cards.length) % cards.length; showName = false; showCard(); } }
 function randomCard() {
-  if (!cards.length) return;
+  if (!cards.length || !leaveNames()) return;
   if (cards.length > 1) cardAt = (cardAt + 1 + Math.floor(Math.random() * (cards.length - 1))) % cards.length;  // never the same one again
   showName = false; showCard();
 }
 $('#gcard').onclick = flipCard; $('#gflip').onclick = flipCard; $('#gprev').onclick = prevCard; $('#gnext').onclick = nextCard; $('#grandom').onclick = randomCard;
 $('#gclose').onclick = closeGame;
+$('#gnames').onsubmit = e => { e.preventDefault(); saveNames(); };
+$('#gnames').oninput = () => $('#gsave').disabled = !namesUnsaved();
 $('#gboth').onchange = () => { showName = false; showCard(); };
-$('#gteacher').onchange = e => loadCards(e.target.value);
-$('#gclass').onchange = e => loadCards($('#gteacher').value, e.target.value);
+$('#gteacher').onchange = e => { if (leaveNames()) loadCards(e.target.value); else e.target.value = gameTeacher; };
+$('#gclass').onchange = e => { if (leaveNames()) loadCards(gameTeacher, e.target.value); else e.target.value = gameClass; };
 window.addEventListener('keydown', e => {
   if (!$('#game').classList.contains('open') || e.target.tagName === 'SELECT') return;
   if (e.key === 'Escape') closeGame();
+  else if (e.target.type === 'text') return;  // typing a name
   else if (e.key === 'ArrowLeft') prevCard();
   else if (e.key === 'ArrowRight') nextCard();
   else if (e.key === 'ArrowUp') { e.preventDefault(); flipCard(); }
@@ -842,7 +879,7 @@ window.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') { e.preventDefault(); moveStudent(rosterAt - 1); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); moveStudent(rosterAt + 1); }
 });
-window.addEventListener('beforeunload', e => { if (unsaved()) e.preventDefault(); });
+window.addEventListener('beforeunload', e => { if (unsaved() || namesUnsaved()) e.preventDefault(); });
 
 // ---- student report ------------------------------------------------------
 let reportRoster = [], reportAt = 0, reportTeacher = '', reportClass = '*', reportClasses = [];
@@ -914,6 +951,11 @@ function fitReport(page, s, d, target) {
   const obs = rows ? Math.max(50, Math.min(240, usual.obs + (spare - (test - usual.test)) / rows)) : usual.obs;
   paintReport(page, s, d, {test: Math.floor(test), obs: Math.floor(obs)});
 }
+// "Preferred (Forename) Surname", or just the name when there is no different preferred name.
+function fullName(s, preferred) {
+  if (!preferred || preferred.toLowerCase() === s.forename.toLowerCase()) return `${esc(s.forename)} ${esc(s.surname)}`;
+  return `<span class="preferred">${esc(preferred)}</span> (${esc(s.forename)}) ${esc(s.surname)}`;
+}
 function paintReport(page, s, d, height) {
   const width = page.clientWidth - 36;  // inside the sheet's padding
   const cell = Math.floor((width - 3 * 10) / 4) - 6;  // four to a row, less the colour bar
@@ -947,7 +989,7 @@ function paintReport(page, s, d, height) {
   const notes = d.comments.slice().reverse();
   if (notes.length) comments = `<h3>Comments (${notes.length})</h3>` + notes.map(o => `<div class="comment"><b>${day(o.recorded_at.slice(0, 10))}:</b> ${esc(o.text)}</div>`).join('');
   page.innerHTML = `<div class="head">${s.photo ? `<img src="/api/namegame/photo/${s.photo}" alt="Student photo">` : ''}
-      <div><div class="name">${esc(s.forename)} ${esc(s.surname)}</div><div>${esc(s.classes)} · Teacher ${esc(reportTeacher)}</div>
+      <div><div class="name">${fullName(s, d.preferred_name)}</div><div>${esc(s.classes)} · Teacher ${esc(reportTeacher)}</div>
       <div class="empty">Report date ${new Date().toLocaleDateString()}</div></div></div>
     <h3>Test scores over time</h3>${testPart}<h3>Observations over time</h3>${obsPart}${comments}`;
 }

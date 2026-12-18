@@ -581,3 +581,42 @@ def test_test_sheet_form_values_reach_the_action(client):
     client.router.job.thread.join(5)
     assert "Saved test sheet for 10A (1 students)" in client.router.job.output
     assert [f["name"] for f in client.get("/api/files/studenttestdata.export.testtemplate").get_json()["files"]] == ["Algebra_10A.xlsx"]
+
+
+def test_preferred_names_are_saved_exported_and_ignored_on_import(client, tmp_path):
+    connection = app.ensure_database()
+    for number, (pk, classname) in enumerate([("007", "10A"), ("007", "10B"), ("8", "10A")], start=2):
+        connection.execute(
+            "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, source_workbook, source_sheet, "
+            "source_row, row_data_json, image_data, imported_at) VALUES (?, ?, 'MZP', 'd', 'w', 's', ?, ?, ?, 'now')",
+            (pk, classname, number, '{"SchoolID": "%s", "Surname": "X", "Forename": "F%s", "Form": "T"}' % (pk, pk), b"\x89PNG"),
+        )
+    connection.commit()
+
+    url = "/api/namegame/names/007"
+    body = {"preferred_name": "  Shiv ", "phonetic_spelling": "shi-VAWN"}
+    assert client.post(url, json=body).status_code == 403  # no token
+    assert client.post("/api/namegame/names/999", json=body, headers=client.csrf).status_code == 404
+    assert client.post(url, json={**body, "preferred_name": "x" * 101}, headers=client.csrf).status_code == 400
+    assert client.post(url, json=body, headers=client.csrf).get_json() == {"preferred_name": "Shiv", "phonetic_spelling": "shi-VAWN"}
+    cards = {c["school_id"]: c for c in client.get("/api/namegame").get_json()["students"]}
+    assert cards["007"]["preferred_name"] == "Shiv" and cards["8"]["phonetic_spelling"] == ""
+
+    assert client.get("/api/report/007").get_json()["preferred_name"] == "Shiv"
+    assert client.get("/api/report/8").get_json()["preferred_name"] == ""
+
+    app.export_all_rows(tmp_path / "all.xlsx", "MZP")
+    app.export_by_class(tmp_path / "classes.xlsx", "MZP")
+    for name, sheet, expected in (("all.xlsx", "Markbook", 2), ("classes.xlsx", "10B", 1)):
+        headers, *rows = app.load_workbook(tmp_path / name)[sheet].iter_rows(values_only=True)
+        at = headers.index("Forename")
+        assert headers[at + 1:at + 3] == ("Preferred Name", "Phonetic Spelling")
+        assert [r[at + 1:at + 3] for r in rows].count(("Shiv", "shi-VAWN")) == expected
+
+    # coming back in an exported workbook they change nothing
+    from modules.change_tracking import normalize_row
+    assert normalize_row({"Forename": "A", "Preferred Name": "Old", "Phonetic Spelling": "old"}) == {"Forename": "A"}
+
+    client.post(url, json={"preferred_name": "", "phonetic_spelling": " "}, headers=client.csrf)  # blank removes it
+    assert connection.execute("SELECT COUNT(*) FROM student_names").fetchone()[0] == 0
+    connection.close()

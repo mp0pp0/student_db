@@ -20,7 +20,7 @@ import sqlite3
 from datetime import UTC, date, datetime, time, timedelta
 
 import app as markbook
-from modules import observations
+from modules import observations, student_names
 
 SCHOOL_ID = "DEMO0000000001"
 CLASSNAME = "DEMO1"
@@ -87,6 +87,7 @@ def remove(connection: sqlite3.Connection) -> int:
     """Delete every demo row. Returns how many rows went."""
     markbook.ensure_msforms_schema(connection)
     observations.ensure_table(connection)
+    student_names.ensure_table(connection)
     tests = [t for (t,) in connection.execute("SELECT test_id FROM Test WHERE title LIKE ?", (TEST_PREFIX + "%",))]
     marks = ",".join("?" * len(tests))
     gone = 0
@@ -97,6 +98,7 @@ def remove(connection: sqlite3.Connection) -> int:
             (f"DELETE FROM Test WHERE test_id IN ({marks})", tests),
             ("DELETE FROM Student WHERE student_id=?", [SCHOOL_ID]),
             ("DELETE FROM student_observations WHERE school_id=?", [SCHOOL_ID]),
+            ("DELETE FROM student_names WHERE StudentPK=?", [SCHOOL_ID]),
             ("DELETE FROM student_events WHERE StudentPK=?", [SCHOOL_ID]),
             ("DELETE FROM markbook_rows WHERE school_id=?", [SCHOOL_ID]),
             ("DELETE FROM import_batches WHERE filename=?", [SOURCE]),
