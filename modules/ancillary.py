@@ -34,6 +34,11 @@ def _rows(connection: sqlite3.Connection, where: str = "", values: tuple = ()) -
     ]
 
 
+def student_count(connection: sqlite3.Connection) -> int:
+    """How many distinct students the student table holds (deleted rows left out)."""
+    return connection.execute("SELECT COUNT(DISTINCT school_id) FROM markbook_rows WHERE status != 'DELETE'").fetchone()[0]
+
+
 def columns(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     """Every column as {name, students}: workbook headings first, with how many students have a value.
 

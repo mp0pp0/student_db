@@ -588,11 +588,12 @@ def create_app() -> Flask:
         connection = database()
         try:
             columns = ancillary.columns(connection)
+            students = ancillary.student_count(connection)
         finally:
             connection.close()
         saved, known = saved_columns(), {column["name"] for column in columns}
         columns += [{"name": name, "students": None} for name in saved if name not in known]
-        return jsonify(columns=[{**column, "chosen": column["name"] in saved} for column in columns])
+        return jsonify(columns=[{**column, "chosen": column["name"] in saved} for column in columns], students=students)
 
     @web.post("/api/ancillary")
     def api_save_ancillary():

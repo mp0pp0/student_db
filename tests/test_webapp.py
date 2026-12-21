@@ -630,6 +630,7 @@ def test_ancillary_columns_are_chosen_saved_and_collated(client, monkeypatch, tm
     monkeypatch.setattr(app, "CONFIG", {"DEV": False})
     monkeypatch.setattr(app, "DEV", False)
     connection = app.ensure_database()
+    assert client.get("/api/ancillary").get_json()["students"] == 0  # the page then says to run the import first
     rows = [("1", "10A", "MZP", "Red", 103.0), ("1", "10B", "MZP", "Blue", 103.0), ("1", "10C", "DFB", "Green", 1), ("2", "10A", "MZP", None, None)]
     for number, (pk, classname, teacher, house, score) in enumerate(rows):
         connection.execute(
@@ -643,6 +644,7 @@ def test_ancillary_columns_are_chosen_saved_and_collated(client, monkeypatch, tm
     def listed():
         return {c["name"]: (c["students"], c["chosen"]) for c in client.get("/api/ancillary").get_json()["columns"]}
 
+    assert client.get("/api/ancillary").get_json()["students"] == 2
     found = listed()
     assert found["House"] == (1, False) and found["classname"] == (2, False) and found["Homework"] == (0, False)
     assert found["Typed"] == (None, True)  # typed into the file, but no such column

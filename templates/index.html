@@ -76,6 +76,10 @@
   #anc .sheet { flex: 1; min-height: 0; overflow: auto; padding: 18px; }
   #anclist { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; margin-top: 12px; }
   #anclist label { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+  #ancinfo { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 18px; font-size: 13px; max-height: 40vh; overflow: auto; }
+  #ancinfo summary { cursor: pointer; font-weight: 600; }
+  #ancinfo p { margin: 8px 0 0; color: var(--muted); }
+  #ancinfo .warn { margin-top: 8px; padding: 8px 12px; border: 1px solid #d9a400; border-left-width: 4px; border-radius: 6px; font-weight: 600; }
   #anclist label span:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #gcard { flex: none; min-height: 0; width: min(360px, 90vw); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; cursor: pointer; }
   #gcard img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
@@ -306,6 +310,12 @@
     <button class="btn" id="ancsave" disabled>Save</button><button class="btn secondary" id="ancclose">Close (Esc)</button></div>
   <div class="sheet"><div class="empty">Tick the student table columns to show on the Student Data page. They are saved as "ancillary_columns" in config.json; change the order there.</div>
     <div id="anclist"></div></div>
+  <details id="ancinfo"><summary>Information</summary>
+    <div id="ancnodata" class="warn" hidden>The Student table has no data yet. Run the import first to see the columns available on this page.</div>
+    <p>The columns listed here come from the Student table: its own fields plus every heading found in the imported workbooks.
+      The count beside each column is how many students have a value in it; "not in the database" marks a saved column the import no longer provides.</p>
+    <p>Ticked columns are saved as "ancillary_columns" in config.json and shown on the Student Data page. Edit config.json to change their order.</p>
+  </details>
 </div>
 <div id="viewer" role="dialog" aria-modal="true" aria-label="Workbook preview">
   <div class="card"><div class="bar"><h2 id="vtitle"></h2><a class="btn secondary" id="vdl" download>Download</a><button class="btn secondary" id="vclose">Close (Esc)</button></div>
@@ -809,9 +819,11 @@ async function openAncillary() {
   $('#anc').classList.add('open'); $('#anclist').innerHTML = ''; ancChanged();
   try {
     const d = await api('/api/ancillary');
+    const noData = !d.students;
+    $('#ancnodata').hidden = !noData; $('#ancinfo').open = noData;  // open the information when there is nothing to show
     $('#anclist').innerHTML = d.columns.map(c => `<label><input type="checkbox" value="${esc(c.name)}" ${c.chosen ? 'checked' : ''}><span>${esc(c.name)}</span>
       <span class="empty">${c.students === null ? 'not in the database' : c.students ? `${c.students} student${c.students === 1 ? '' : 's'}` : 'empty'}</span></label>`).join('')
-      || '<div class="empty">No student records yet. Import a markbook first.</div>';
+      || '<div class="empty">No student records yet. Run the import first (see Information below).</div>';
     ancChanged();
   } catch (e) { toast(e.message, true); }
 }
