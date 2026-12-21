@@ -330,6 +330,11 @@ let tree = null, state = {}, expanded = new Set(['root']), selected = null;
 let job = {id: null, offset: 0, running: false}, pollTimer = null;
 const nodeEls = new Map();
 const $ = (s, r = document) => r.querySelector(s);
+// once a dropdown option is chosen, let go of the dropdown so the arrow keys work the page instead of changing it
+document.addEventListener('change', e => {
+  const s = e.target;
+  if (s.tagName === 'SELECT' && !s.multiple && s.size <= 1) s.blur();
+});
 
 let build = null;
 async function api(path, opts = {}) {
