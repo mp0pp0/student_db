@@ -723,7 +723,7 @@ let cards = [], cardAt = 0, showName = false;
 async function openGame(teacher, classname, student) { $('#game').classList.add('open'); cards = []; showCard(); await loadCards(teacher, classname, student); $('#gnext').focus(); }
 function closeGame() { if (leaveNames()) $('#game').classList.remove('open'); }
 // The name fields belong to the card namesFor; they are refilled when another card is shown.
-let gameTeacher = '', gameClass = '*', namesFor = null;
+let gameTeacher = '', gameClass = '*', namesFor = null, openedFor = null;
 const namesUnsaved = () => !!namesFor && ($('#gpreferred').value !== namesFor.preferred_name || $('#gphonetic').value !== namesFor.phonetic_spelling);
 function leaveNames() {
   if (namesUnsaved() && !confirm('Discard the unsaved names for this student?')) return false;
@@ -746,14 +746,17 @@ async function loadCards(teacher = '', classname = '*', student = '') {
     $('#gclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
     gameTeacher = d.teacher; gameClass = d.classname; cards = d.students;
     const at = cards.findIndex(c => c.school_id === student);
-    cardAt = Math.max(0, at); showName = at >= 0;  // opened for one student: no need to hide who it is
+    cardAt = Math.max(0, at); showName = false;
+    openedFor = at >= 0 ? student : null;  // opened for one student: show the photo and who it is together
     if (student && at < 0) toast('That student has no photo, so they are not on this page.', true);
     $('#gcount').dataset.out = d.left_out ? ` · ${d.left_out} without a photo or name left out` : '';
     showCard();
   } catch (e) { toast(e.message, true); }
 }
 function showCard() {
-  const c = cards[cardAt], card = $('#gcard'), both = $('#gboth').checked;
+  const c = cards[cardAt], card = $('#gcard');
+  if (!c || c.school_id !== openedFor) openedFor = null;  // moved on: back to the usual photo-then-name cards
+  const both = $('#gboth').checked || !!openedFor;
   ['#gprev', '#gnext', '#grandom', '#gobserve', '#greport'].forEach(id => $(id).disabled = !c);
   $('#gflip').disabled = !c || both;
   $('#gcount').textContent = (c ? `${cardAt + 1} of ${cards.length}` : 'No students with photos') + ($('#gcount').dataset.out || '');
