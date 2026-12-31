@@ -117,12 +117,20 @@
   .rate p { margin: 4px 0 0; color: var(--muted); font-size: 16px; }
   .rate button { border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 18px; }
   .rate input { height: 26px; }
-  #report { position: fixed; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 9; }
-  #report.open { display: flex; }
-  #report .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
-  #report .bar h2 { margin: 0; font-size: 16px; }
-  #report .spacer { flex: 1; }
-  #report .scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+  #report, #treport { position: fixed; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 9; }
+  #report.open, #treport.open { display: flex; }
+  #report .bar, #treport .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #report .bar h2, #treport .bar h2 { margin: 0; font-size: 16px; }
+  #report .spacer, #treport .spacer { flex: 1; }
+  #report .scroll, #treport .scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+  #ttest { max-width: 320px; }
+  .rsheet .test { break-inside: avoid; margin-top: 10px; }
+  .rsheet .test h3 { color: #1c2330; font-size: 17px; margin-bottom: 2px; }
+  .rsheet .test .facts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: #5b6577; margin-bottom: 4px; }
+  .rsheet .test .facts b { color: #1c2330; }
+  .rsheet .key i.swatch { border-top-width: 10px; } .rsheet .key i.swatch.avg { border-top: 10px solid #c3c7cf; }
+  .rsheet td.num, .rsheet th.num { width: 1%; text-align: right; padding-right: 18px; white-space: nowrap; }
+  .rsheet td.answer { color: #3a4456; overflow-wrap: anywhere; }
   /* the sheet is paper: always light; fills the window on screen and one A4 page in print */
   .rsheet { width: 100%; box-sizing: border-box; background: #fff; color: #1c2330; padding: 14px 18px; font-size: 15px; line-height: 1.3; }
   .rsheet h3 { color: #5b6577; margin: 8px 0 4px; font-size: 15px; }
@@ -146,9 +154,9 @@
   @page { size: A4 portrait; margin: 10mm; }
   @media print {
     html, body { height: auto; } body { display: block; background: #fff; }
-    body > :not(#report) { display: none !important; }
-    #report { position: static; background: #fff; } #report .bar { display: none; }
-    #report .scroll { overflow: visible; padding: 0; } .rsheet { padding: 0; }
+    body > :not(#report):not(#treport) { display: none !important; }  /* whichever of the two is open */
+    #report, #treport { position: static; background: #fff; } #report .bar, #treport .bar { display: none; }
+    #report .scroll, #treport .scroll { overflow: visible; padding: 0; } .rsheet { padding: 0; }
     .rsheet * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     #rbatch .rsheet { break-after: page; } #rbatch .rsheet:last-child { break-after: auto; }
     #rmulti { display: none !important; }
@@ -255,8 +263,18 @@
     <label>Class <select id="rclass"></select></label>
     <label>Student <select id="rstudent"></select></label>
     <button class="btn secondary" id="rprev">Previous</button><button class="btn secondary" id="rnext">Next</button>
-    <span class="spacer"></span><button class="btn secondary" id="rdata" title="This student's photo, names and data">Student Data</button><button class="btn secondary" id="robserve" title="This student's observations">Observations</button><button class="btn" id="rprint">Print / save PDF</button><button class="btn secondary" id="rprintmulti" title="Print the reports for every student in the classes you choose">Print multiple…</button><button class="btn secondary" id="rclose">Close (Esc)</button></div>
+    <span class="spacer"></span><button class="btn secondary" id="rdata" title="This student's photo, names and data">Student Data</button><button class="btn secondary" id="robserve" title="This student's observations">Observations</button><button class="btn secondary" id="rtests" title="This student's tests, question by question">Test Report</button><button class="btn" id="rprint">Print / save PDF</button><button class="btn secondary" id="rprintmulti" title="Print the reports for every student in the classes you choose">Print multiple…</button><button class="btn secondary" id="rclose">Close (Esc)</button></div>
   <div class="scroll"><div id="rpage" class="rsheet"></div><div id="rbatch"></div></div>
+</div>
+<div id="treport" role="dialog" aria-modal="true" aria-label="Test report">
+  <div class="bar"><h2>Test Report</h2>
+    <label>Teacher <select id="tteacher"></select></label>
+    <label>Class <select id="tclassf"></select></label>
+    <label>Student <select id="tstudent"></select></label>
+    <label>Test <select id="ttest"></select></label>
+    <button class="btn secondary" id="tprev">Previous</button><button class="btn secondary" id="tnext">Next</button>
+    <span class="spacer"></span><button class="btn secondary" id="tback" title="This student's report">Report</button><button class="btn" id="tprint">Print / save PDF</button><button class="btn secondary" id="tclose">Close (Esc)</button></div>
+  <div class="scroll"><div id="tpage" class="rsheet"></div></div>
 </div>
 <div id="rmulti" role="dialog" aria-modal="true" aria-labelledby="rmtitle">
   <div class="card"><h2 id="rmtitle">Print reports for several classes</h2>
@@ -462,6 +480,7 @@ function activate(code) {
   if (n.game) { selected = code; render(); $('#panel').className = ''; openGame(); return; }
   if (n.ancillary) { selected = code; render(); $('#panel').className = ''; openAncillary(); return; }
   if (n.report) { selected = code; render(); $('#panel').className = ''; openReport(); return; }
+  if (n.testreport) { selected = code; render(); $('#panel').className = ''; openTestReport(); return; }
   if (n.observe) { selected = code; render(); $('#panel').className = ''; openObservations(); return; }
   selected = code; render(); openPanel(n);
   if (n.switch && !n.active) runEntry(code);
@@ -703,8 +722,11 @@ async function poll() {
 }
 
 // ---- state --------------------------------------------------------------
+// The teacher last chosen on a student page (Student Data, Observations, Report, Test Report), so the
+// next page opens on the same one. '' until then: the active teacher.
+let pageTeacher = '';
 async function setTeacher(name) {
-  try { await api('/api/teacher', {method: 'POST', json: {teacher: name}}); await loadAll(); toast('Active teacher: ' + name); const n = byCode(tree, selected); if (n) openPanel(n); }
+  try { await api('/api/teacher', {method: 'POST', json: {teacher: name}}); pageTeacher = name; await loadAll(); toast('Active teacher: ' + name); const n = byCode(tree, selected); if (n) openPanel(n); }
   catch (e) { toast(e.message, true); }
 }
 async function loadAll() {
@@ -738,13 +760,13 @@ async function saveNames() {
     if (namesFor === c) { namesFor = null; showCard(); }
   } catch (e) { toast(e.message, true); }
 }
-async function loadCards(teacher = '', classname = '*', student = '') {
+async function loadCards(teacher = pageTeacher, classname = '*', student = '') {
   try {
     const d = await api('/api/namegame?' + new URLSearchParams({teacher, class: classname}));
     const option = (value, label, chosen) => `<option value="${esc(value)}" ${value === chosen ? 'selected' : ''}>${esc(label)}</option>`;
     $('#gteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
     $('#gclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
-    gameTeacher = d.teacher; gameClass = d.classname; cards = d.students;
+    gameTeacher = pageTeacher = d.teacher; gameClass = d.classname; cards = d.students;
     const at = cards.findIndex(c => c.school_id === student);
     cardAt = Math.max(0, at); showName = false;
     openedFor = at >= 0 ? student : null;  // opened for one student: show the photo and who it is together
@@ -860,10 +882,10 @@ const option = (value, label, chosen) => `<option value="${esc(value)}" ${value 
 
 async function openObservations(teacher, classname, student) { $('#obs').classList.add('open'); await loadRoster(teacher, classname, student); }
 function closeObservations() { if (discardOk()) { obsDirty = false; $('#obs').classList.remove('open'); } }
-async function loadRoster(teacher = '', classname = '*', student = '') {
+async function loadRoster(teacher = pageTeacher, classname = '*', student = '') {
   try {
     const d = await api('/api/observations?' + new URLSearchParams({teacher, class: classname}));
-    obsTeacher = d.teacher; obsClass = d.classname; obsItems = d.items; roster = d.students; rosterAt = Math.max(0, roster.findIndex(s => s.school_id === student));
+    obsTeacher = pageTeacher = d.teacher; obsClass = d.classname; obsItems = d.items; roster = d.students; rosterAt = Math.max(0, roster.findIndex(s => s.school_id === student));
     $('#oteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
     $('#oclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
     await showStudent();
@@ -985,10 +1007,10 @@ window.addEventListener('beforeunload', e => { if (unsaved() || namesUnsaved() |
 let reportRoster = [], reportAt = 0, reportTeacher = '', reportClass = '*', reportClasses = [];
 async function openReport(teacher, classname, student) { $('#report').classList.add('open'); await loadReportRoster(teacher, classname, student); }
 const closeReport = () => $('#report').classList.remove('open');
-async function loadReportRoster(teacher = '', classname = '*', student = '') {
+async function loadReportRoster(teacher = pageTeacher, classname = '*', student = '') {
   try {
     const d = await api('/api/observations?' + new URLSearchParams({teacher, class: classname}));
-    reportTeacher = d.teacher; reportClass = d.classname; reportRoster = d.students; reportClasses = d.classes;
+    reportTeacher = pageTeacher = d.teacher; reportClass = d.classname; reportRoster = d.students; reportClasses = d.classes;
     reportAt = Math.max(0, reportRoster.findIndex(s => s.school_id === student));
     $('#rteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
     $('#rclass').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
@@ -998,7 +1020,7 @@ async function loadReportRoster(teacher = '', classname = '*', student = '') {
 async function showReport() {
   const s = reportRoster[reportAt];
   $('#rstudent').innerHTML = reportRoster.map((x, i) => `<option value="${i}" ${i === reportAt ? 'selected' : ''}>${esc(`${x.surname}, ${x.forename}`)}</option>`).join('');
-  ['#rprev', '#rnext', '#rprint', '#robserve', '#rdata'].forEach(id => $(id).disabled = !s);
+  ['#rprev', '#rnext', '#rprint', '#robserve', '#rdata', '#rtests'].forEach(id => $(id).disabled = !s);
   $('#rprintmulti').disabled = !reportClasses.length;
   if (!s) { shownReport = null; $('#rpage').innerHTML = '<p class="empty">No students for these filters.</p>'; return; }
   shownReport = null; $('#rpage').innerHTML = '<p class="empty">Loading…</p>';
@@ -1190,6 +1212,94 @@ window.addEventListener('keydown', e => {
   if (!$('#report').classList.contains('open') || e.target.tagName === 'SELECT' || e.altKey || e.ctrlKey || e.metaKey) return;
   if (e.key === 'ArrowLeft') { e.preventDefault(); moveReport(reportAt - 1); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); moveReport(reportAt + 1); }
+});
+
+// ---- test report: a sub page of the report, the student's tests question by question
+const ALL_TESTS = '*';
+let testRoster = [], testAt = 0, testTeacher = '', testClass = '*', testChoice = ALL_TESTS;
+async function openTestReport(teacher, classname, student) { $('#treport').classList.add('open'); await loadTestRoster(teacher, classname, student); }
+const closeTestReport = () => $('#treport').classList.remove('open');
+async function loadTestRoster(teacher = pageTeacher, classname = '*', student = '') {
+  try {
+    const d = await api('/api/observations?' + new URLSearchParams({teacher, class: classname}));
+    testTeacher = pageTeacher = d.teacher; testClass = d.classname; testRoster = d.students;
+    testAt = Math.max(0, testRoster.findIndex(s => s.school_id === student));
+    $('#tteacher').innerHTML = d.teachers.map(t => option(t, t, d.teacher)).join('');
+    $('#tclassf').innerHTML = option('*', '*Classes (all)', d.classname) + d.classes.map(c => option(c, c, d.classname)).join('');
+    await showTestReport();
+  } catch (e) { toast(e.message, true); }
+}
+async function showTestReport() {
+  const s = testRoster[testAt], page = $('#tpage');
+  $('#tstudent').innerHTML = testRoster.map((x, i) => `<option value="${i}" ${i === testAt ? 'selected' : ''}>${esc(`${x.surname}, ${x.forename}`)}</option>`).join('');
+  ['#tprev', '#tnext', '#tprint', '#tback', '#ttest'].forEach(id => $(id).disabled = !s);
+  if (!s) { $('#ttest').innerHTML = ''; page.innerHTML = '<p class="empty">No students for these filters.</p>'; return; }
+  page.innerHTML = '<p class="empty">Loading…</p>';
+  try {
+    const d = await api(`/api/report/${encodeURIComponent(s.school_id)}/tests?` + new URLSearchParams({teacher: testTeacher}));
+    if (testRoster[testAt] === s) drawTestReport(s, d);
+  } catch (e) { toast(e.message, true); }
+}
+// The chosen test stays chosen from student to student; one who did not sit it says so.
+function drawTestReport(s, d) {
+  const page = $('#tpage'), tests = d.tests.slice().reverse();  // newest first
+  const titles = tests.map(t => t.title);
+  if (testChoice !== ALL_TESTS && !titles.includes(testChoice)) titles.push(testChoice);
+  $('#ttest').innerHTML = option(ALL_TESTS, `All tests (${tests.length})`, testChoice) + titles.map(t => option(t, t, testChoice)).join('');
+  const shown = testChoice === ALL_TESTS ? tests : tests.filter(t => t.title === testChoice);
+  const width = Math.min(page.clientWidth - 36, 760);
+  const body = shown.map(t => testSection(t, width)).join('')
+    || `<p class="empty">${tests.length ? 'No marks recorded for this test.' : 'No test marks recorded.'}</p>`;
+  page.innerHTML = `<div class="head">${s.photo ? `<img src="/api/namegame/photo/${s.photo}" alt="Student photo">` : ''}
+      <div><div class="name">${fullName(s, d.preferred_name)}</div><div>${esc(s.classes)} · Teacher ${esc(testTeacher)}</div>
+      <div class="empty">Test report · ${new Date().toLocaleDateString()}</div></div></div>${body}`;
+}
+const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+function testSection(t, width) {
+  const answers = t.questions.some(q => q.answer);
+  const facts = [`<span>${day(t.date)}</span>`, `<span>Mark <b>${t.score} / ${t.out_of}</b></span>`, `<span>Score <b>${t.percent}%</b></span>`,
+    `<span>Class average <b>${t.average === null ? '–' : t.average + '%'}</b></span>`];
+  if (t.rank) facts.push(`<span>Class position <b>${ordinal(t.rank)} of ${t.of}</b></span>`);
+  const rows = t.questions.map((q, i) => `<tr><td class="num">${i + 1}</td><td>${esc(q.label)}</td>
+      <td class="num">${q.mark === null ? '–' : q.mark} / ${q.max}</td><td class="num">${q.percent === null ? '–' : q.percent + '%'}</td>
+      <td class="num">${q.average === null ? '–' : q.average + '%'}</td>${answers ? `<td class="answer">${esc(q.answer || '')}</td>` : ''}</tr>`).join('');
+  return `<div class="test"><h3>${esc(t.title)}</h3><div class="facts">${facts.join('')}</div>
+    <div class="key"><span><i class="swatch"></i>This student</span><span><i class="swatch avg"></i>Class average</span></div>
+    ${questionChart(width, 150, t.questions)}
+    <table><tr><th class="num">#</th><th>Question</th><th class="num">Mark</th><th class="num">Score</th><th class="num">Class average</th>${answers ? '<th>Answer</th>' : ''}</tr>${rows}</table></div>`;
+}
+// Paired bars for each question, 0-100%: the student's beside the class average.
+function questionChart(w, h, questions) {
+  const left = 44, right = 8, top = 16, bottom = 20, n = Math.max(questions.length, 1);
+  const slot = (w - left - right) / n, bar = Math.min(28, slot * 0.36);
+  const Y = v => top + (1 - v / 100) * (h - top - bottom);
+  let svg = [0, 50, 100].map(v => `<line x1="${left}" x2="${w - right}" y1="${Y(v)}" y2="${Y(v)}" stroke="#0000001a"/><text x="${left - 4}" y="${Y(v) + 3}" text-anchor="end">${v}%</text>`).join('');
+  questions.forEach((q, i) => {
+    const mid = left + slot * (i + 0.5);
+    if (q.percent !== null) svg += `<rect x="${mid - bar}" y="${Y(q.percent)}" width="${bar}" height="${Y(0) - Y(q.percent)}" fill="#2a78d6"><title>${esc(q.label)}: ${q.percent}%</title></rect>`
+      + `<text class="val" x="${mid - bar / 2}" y="${Y(q.percent) - 3}" text-anchor="middle">${q.percent}</text>`;
+    if (q.average !== null) svg += `<rect x="${mid}" y="${Y(q.average)}" width="${bar}" height="${Y(0) - Y(q.average)}" fill="#c3c7cf"><title>${esc(q.label)}: class average ${q.average}%</title></rect>`;
+    svg += `<text x="${mid}" y="${h - 5}" text-anchor="middle">${i + 1}</text>`;
+  });
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Score for each question against the class average">${svg}</svg>`;
+}
+const moveTest = to => { if (testRoster.length) { testAt = (to + testRoster.length) % testRoster.length; showTestReport(); } };
+$('#tprev').onclick = () => moveTest(testAt - 1);
+$('#tnext').onclick = () => moveTest(testAt + 1);
+$('#tstudent').onchange = e => moveTest(Number(e.target.value));
+$('#tteacher').onchange = e => loadTestRoster(e.target.value);
+$('#tclassf').onchange = e => loadTestRoster(testTeacher, e.target.value);
+$('#ttest').onchange = e => { testChoice = e.target.value; showTestReport(); };
+$('#tprint').onclick = () => window.print();
+$('#tclose').onclick = closeTestReport;
+$('#rtests').onclick = () => leaveReportTo(openTestReport);
+$('#tback').onclick = () => { const s = testRoster[testAt]; if (s) { closeTestReport(); openReport(testTeacher, testClass, s.school_id); } };
+window.addEventListener('keydown', e => {
+  if (!$('#treport').classList.contains('open')) return;
+  if (e.key === 'Escape') closeTestReport();
+  if (e.target.tagName === 'SELECT' || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); moveTest(testAt - 1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); moveTest(testAt + 1); }
 });
 
 // Dropping a file anywhere else must not make the browser open it.

@@ -40,6 +40,66 @@ def test_results(connection: sqlite3.Connection, school_id: str, classmates: set
     return results
 
 
+def test_details(connection: sqlite3.Connection, school_id: str, classmates: set[str]) -> list[dict[str, Any]]:
+    """Every test this student has marks for, oldest first, question by question.
+
+    Each test has the student's total, the class average (over `classmates` with marks, the student
+    included, as on the report), the student's rank in that group (ties share a place) and its questions:
+    label, mark, max, percent, the class average percent and the student's answer, if one was recorded.
+    """
+    rows = connection.execute(
+        "SELECT t.test_id, t.title, t.taken_on, q.question_id, q.question_label, q.max_mark, m.student_id, "
+        "m.mark_awarded, m.student_answer FROM Test AS t "
+        "JOIN TestQuestion AS q ON q.test_id = t.test_id "
+        "LEFT JOIN TestQuestionMark AS m ON m.question_id = q.question_id "
+        "WHERE t.test_id IN (SELECT q2.test_id FROM TestQuestionMark AS m2 "
+        "  JOIN TestQuestion AS q2 ON q2.question_id = m2.question_id WHERE m2.student_id = ?) "
+        "ORDER BY t.taken_on IS NOT NULL, t.taken_on, t.test_id, q.display_order, q.question_id",
+        (school_id,),
+    ).fetchall()
+
+    tests: dict[int, dict[str, Any]] = {}
+    for test_id, title, taken_on, question_id, label, max_mark, student, mark, answer in rows:
+        test = tests.setdefault(test_id, {"title": " ".join(title.split()), "date": taken_on, "questions": {}, "totals": {}})
+        question = test["questions"].setdefault(question_id, {
+            "label": " ".join(str(label).split()), "max": max_mark or 0, "mark": None, "answer": None, "others": [],
+        })
+        student = str(student) if student is not None else None
+        if student is None or mark is None:
+            continue
+        if student == school_id:
+            question["mark"], question["answer"] = mark, (str(answer).strip() or None) if answer is not None else None
+        if student in classmates:
+            question["others"].append(mark)
+            test["totals"][student] = test["totals"].get(student, 0) + mark
+
+    results = []
+    for test in tests.values():
+        questions, totals = list(test["questions"].values()), test["totals"]
+        out_of = sum(q["max"] for q in questions)
+        score = sum(q["mark"] for q in questions if q["mark"] is not None)
+        if not out_of:
+            continue
+        mine = totals.get(school_id, score)
+        results.append({
+            "title": test["title"], "date": test["date"], "score": score, "out_of": out_of,
+            "percent": round(100 * score / out_of),
+            "average": round(100 * sum(totals.values()) / len(totals) / out_of) if totals else None,
+            "rank": 1 + sum(1 for total in totals.values() if total > mine) if totals else None,
+            "of": len(totals),
+            "questions": [
+                {
+                    "label": q["label"], "mark": q["mark"], "max": q["max"],
+                    "percent": round(100 * q["mark"] / q["max"]) if q["mark"] is not None and q["max"] else None,
+                    "average": round(100 * sum(q["others"]) / len(q["others"]) / q["max"]) if q["others"] and q["max"] else None,
+                    "answer": q["answer"],
+                }
+                for q in questions
+            ],
+        })
+    return results
+
+
 def observation_history(connection: sqlite3.Connection, school_id: str, teacher: str) -> list[dict[str, Any]]:
     """This teacher's observations of the student, oldest first, keeping the last save of each day."""
     observations.ensure_table(connection)

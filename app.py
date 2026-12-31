@@ -1969,6 +1969,7 @@ MENUS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
             ("student.namegame", "Student Data"),
             ("student.observations", "Observations"),
             ("student.report", "Report"),
+            ("student.testreport", "Test Report"),
         ],
         "Back",
     ),
@@ -2065,6 +2066,7 @@ DESCRIPTIONS: dict[str, str] = {
     "imports.processall": "Import every waiting file (students first, then tests) without asking questions. Doubtful test names are left for you.",
     "web.start": "Open this menu as a web page.",
     "student.report": "A one-page report on a student: test scores and observations over time.",
+    "student.testreport": "A student's tests question by question: marks, answers and class averages. Filter by teacher, class and test.",
     "student.observations": "Record comments and percentage ratings about a student.",
     "student": "Activities about your students.",
     "student.namegame": "Flashcards to learn names, and where to record a student's preferred name and phonetic spelling. Filter by teacher and class.",
@@ -2084,6 +2086,7 @@ ACTIONS: dict[str, str] = {
     "student.namegame": "action_name_game",
     "student.observations": "action_observations",
     "student.report": "action_report",
+    "student.testreport": "action_test_report",
     "imports.processall": "process_all_imports",
     "studentsisdata.import.markbook": "import_selected_workbooks",
     "studentsisdata.export.allteachers.singlesheet": "action_export_all_rows",
@@ -2184,6 +2187,10 @@ def action_observations() -> None:
 
 def action_report() -> None:
     print("Student reports are in the web interface (web.start).")
+
+
+def action_test_report() -> None:
+    print("Test reports are in the web interface (web.start).")
 
 
 def action_test_template() -> None:

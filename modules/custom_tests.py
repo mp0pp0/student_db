@@ -19,7 +19,10 @@ from modules.spreadsheets import (
 
 
 def extract_questions(headings: list[str]) -> list[dict[str, Any]]:
-    """Return the complete 'Question N label/mark/max mark' column groups."""
+    """Return the complete 'Question N label/mark/max mark' column groups.
+
+    'Question N answer', the student's answer, is optional: "answer" is None without it.
+    """
     columns = {heading.casefold(): index for index, heading in enumerate(headings) if heading}
     questions = []
     for heading, index in columns.items():
@@ -30,8 +33,17 @@ def extract_questions(headings: list[str]) -> list[dict[str, Any]]:
         mark = columns.get(f"question {number} mark")
         max_mark = columns.get(f"question {number} max mark")
         if mark is not None and max_mark is not None:
-            questions.append({"number": number, "label": index, "mark": mark, "max": max_mark})
+            questions.append({"number": number, "label": index, "mark": mark, "max": max_mark,
+                              "answer": columns.get(f"question {number} answer")})
     return sorted(questions, key=lambda question: question["number"])
+
+
+def answer_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)  # a number typed as the answer: 4, not 4.0
+    return str(value).strip() or None
 
 
 def whole_mark(value: Any, heading: str) -> int:
@@ -147,14 +159,19 @@ def import_custom_test(
                 students.add(student_id)
                 for question, question_id in question_ids:
                     value = row[question["mark"]].value
-                    if value is None:
+                    answer = answer_text(row[question["answer"]].value) if question["answer"] is not None else None
+                    if value is None and answer is None:
                         continue
+                    mark = None if value is None else whole_mark(value, headings[question["mark"]])
+                    # without an answer column, an answer already stored (e.g. from MS Forms) is kept
+                    keep = "student_answer" if question["answer"] is None else "excluded.student_answer"
                     connection.execute(
-                        "INSERT INTO TestQuestionMark (student_id, question_id, mark_awarded) VALUES (?, ?, ?) "
-                        "ON CONFLICT(student_id, question_id) DO UPDATE SET mark_awarded=excluded.mark_awarded",
-                        (student_id, question_id, whole_mark(value, headings[question["mark"]])),
+                        "INSERT INTO TestQuestionMark (student_id, question_id, mark_awarded, student_answer) VALUES (?, ?, ?, ?) "
+                        f"ON CONFLICT(student_id, question_id) DO UPDATE SET mark_awarded=excluded.mark_awarded, student_answer={keep}",
+                        (student_id, question_id, mark, answer),
                     )
-                    imported_marks += 1
+                    if mark is not None:
+                        imported_marks += 1
 
     return {
         "test_title": ", ".join(tests),

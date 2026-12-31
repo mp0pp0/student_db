@@ -547,6 +547,43 @@ def test_report_collates_tests_and_observations_over_time(client):
     assert client.get("/api/report/999").status_code == 404
 
 
+def test_test_report_shows_each_question_with_class_average_answers_and_rank(client):
+    connection = app.ensure_database()
+    # 1 and 2 share 10A; 3 is in 10B, so not a classmate of 1
+    for row, (school_id, classname) in enumerate((("1", "10A"), ("2", "10A"), ("3", "10B")), start=2):
+        connection.execute(
+            "INSERT INTO markbook_rows (school_id, classname, teachers_name, record_date, status, source_workbook, "
+            "source_sheet, source_row, row_data_json, imported_at) VALUES (?, ?, 'MZP', 'd', 'CREATE', 'w', 's', ?, '{}', 'now')",
+            (school_id, classname, row),
+        )
+    app.ensure_msforms_schema(connection)
+    connection.execute("INSERT INTO Test VALUES (1, 'Quiz', '2026-11-01')")
+    connection.execute("INSERT INTO Test VALUES (2, 'Not sat', '2026-11-02')")
+    for question, label, top in ((1, "What  is\n2+2?", 4), (2, "Explain", 6), (3, "Other test", 5)):
+        connection.execute("INSERT INTO TestQuestion VALUES (?, ?, ?, ?, ?)", (question, 2 if question == 3 else 1, label, question, top))
+    for student, question, mark, answer in (
+        ("1", 1, 4, "4"), ("1", 2, None, None),  # left blank: no mark
+        ("2", 1, 2, "5"), ("2", 2, 6, "Because"),
+        ("3", 1, 0, None), ("3", 2, 0, None), ("2", 3, 5, None),
+    ):
+        connection.execute("INSERT OR IGNORE INTO Student VALUES (?)", (student,))
+        connection.execute("INSERT INTO TestQuestionMark VALUES (?, ?, ?, ?)", (student, question, mark, answer))
+    connection.commit()
+    connection.close()
+
+    tests = client.get("/api/report/1/tests").get_json()["tests"]
+    assert len(tests) == 1  # only the tests this student sat
+    test = tests[0]
+    assert (test["title"], test["date"], test["score"], test["out_of"], test["percent"]) == ("Quiz", "2026-11-01", 4, 10, 40)
+    assert (test["average"], test["rank"], test["of"]) == (60, 2, 2)  # 10A only: totals 4 and 8
+    assert test["questions"] == [
+        {"label": "What is 2+2?", "mark": 4, "max": 4, "percent": 100, "average": 75, "answer": "4"},
+        {"label": "Explain", "mark": None, "max": 6, "percent": None, "average": 100, "answer": None},
+    ]
+    assert client.get("/api/report/2/tests").get_json()["tests"][0]["rank"] == 1
+    assert client.get("/api/report/999/tests").status_code == 404
+
+
 def test_restore_runs_on_the_backup_chosen_in_the_page(client, monkeypatch, tmp_path):
     monkeypatch.setitem(app.CONFIG, "folders", {"config.db.exportzip": str(tmp_path / "backups")})
     app.ensure_database().close()

@@ -14,7 +14,8 @@ QUESTIONS = 10  # as in custom_test_template.xlsx; unused groups are ignored on 
 def write(path: Path, title: str, classname: str, students: list[dict[str, Any]]) -> None:
     headings = ["Name", "school_id", "classname", "Test title", "Date"]
     for number in range(1, QUESTIONS + 1):
-        headings += [f"Question {number} label", f"Question {number} mark", f"Question {number} max mark"]
+        headings += [f"Question {number} label", f"Question {number} mark", f"Question {number} max mark",
+                     f"Question {number} answer"]  # the student's answer: optional, shown on the Test Report
 
     workbook = Workbook()
     sheet = workbook.active

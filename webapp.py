@@ -290,6 +290,8 @@ def menu_tree() -> dict[str, Any]:
             result["observe"] = True  # opens the observations form
         if code == "student.report":
             result["report"] = True
+        if code == "student.testreport":
+            result["testreport"] = True  # opens the Test Report page
         if code == "config.ancillary":
             result["ancillary"] = True  # opens the page for choosing columns
         if code == "studenttestdata.export.testtemplate":
@@ -672,6 +674,30 @@ def create_app() -> Flask:
 
     # --- student report ----------------------------------------------------
 
+    def classmates_of(connection: sqlite3.Connection, school_id: str, teacher: str) -> set[str]:
+        """Everyone in any of the student's classes with this teacher, the student included."""
+        cards, _ = name_game.students(connection, teacher, require_photo=False)
+        student = next(card for card in cards if card["school_id"] == school_id)
+        return {
+            card["school_id"] for classname in student["classes"].split(", ")
+            for card in name_game.students(connection, teacher, classname, require_photo=False)[0]
+        }
+
+    @web.get("/api/report/<school_id>/tests")
+    def api_test_report(school_id: str):
+        """The student's tests question by question, for the Test Report page."""
+        teacher = request.args.get("teacher") or markbook.ACTIVE_TEACHER
+        connection = database()
+        try:
+            check_student(connection, school_id, teacher)
+            markbook.ensure_msforms_schema(connection)
+            return jsonify(
+                preferred_name=student_names.all_names(connection).get(school_id, student_names.BLANK)["preferred_name"],
+                tests=report.test_details(connection, school_id, classmates_of(connection, school_id, teacher)),
+            )
+        finally:
+            connection.close()
+
     @web.get("/api/report/<school_id>")
     def api_report(school_id: str):
         teacher = request.args.get("teacher") or markbook.ACTIVE_TEACHER
@@ -679,12 +705,7 @@ def create_app() -> Flask:
         try:
             check_student(connection, school_id, teacher)
             markbook.ensure_msforms_schema(connection)
-            cards, _ = name_game.students(connection, teacher, require_photo=False)
-            student = next(card for card in cards if card["school_id"] == school_id)
-            classmates = {
-                card["school_id"] for classname in student["classes"].split(", ")
-                for card in name_game.students(connection, teacher, classname, require_photo=False)[0]
-            }
+            classmates = classmates_of(connection, school_id, teacher)
             return jsonify(
                 preferred_name=student_names.all_names(connection).get(school_id, student_names.BLANK)["preferred_name"],
                 tests=report.test_results(connection, school_id, classmates),

@@ -85,6 +85,45 @@ def test_custom_import_and_test_export(tmp_path, monkeypatch):
     assert rows[1][0] == "00421" and rows[1][mark_column(rows)] == 2
 
 
+def test_custom_import_stores_answers_and_reimport_updates_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DB_PATH", tmp_path / "markbook.db")
+    head = ["Name", "school_id", "Test title", "Question 1 label", "Question 1 mark", "Question 1 max mark", "Question 1 answer",
+            "Question 2 label", "Question 2 mark", "Question 2 max mark", "Question 2 answer"]
+    master = [{"Forename": "Ada", "Surname": "Lovelace", "school_id": "00421", "classname": "9B3CO1_B"}]
+
+    def answers():
+        connection = sqlite3.connect(app.DB_PATH)
+        try:
+            return connection.execute(
+                "SELECT q.question_label, m.mark_awarded, m.student_answer FROM TestQuestionMark m "
+                "JOIN TestQuestion q USING (question_id) ORDER BY q.display_order").fetchall()
+        finally:
+            connection.close()
+
+    # a number as the answer stays whole; an answer with no mark is still kept
+    app.import_custom_test(make(tmp_path / "a.xlsx", [head, ["Ada Lovelace", "00421", "Quiz", "Sum", 2, 3, 4, "Why", None, 5, "  Because  "]]), master)
+    assert answers() == [("Sum", 2, "4"), ("Why", None, "Because")]
+
+    # re-importing updates the marks and answers in place
+    app.import_custom_test(make(tmp_path / "b.xlsx", [head, ["Ada Lovelace", "00421", "Quiz", "Sum", 3, 3, "four", "Why", 4, 5, None]]), master)
+    assert answers() == [("Sum", 3, "four"), ("Why", 4, None)]
+
+    # a file without answer columns leaves the stored answers alone
+    app.import_custom_test(make(tmp_path / "c.xlsx", [head[:6], ["Ada Lovelace", "00421", "Quiz", "Sum", 1, 3]]), master)
+    assert answers() == [("Sum", 1, "four"), ("Why", 4, None)]
+
+
+def test_test_template_has_an_answer_column_for_each_question(tmp_path):
+    from modules import custom_tests, test_template
+
+    path = tmp_path / "sheet.xlsx"
+    test_template.write(path, "Quiz", "10A", [{"forename": "Ada", "surname": "Lovelace", "school_id": "1"}])
+    headings = [cell.value for cell in load_workbook(path).active[1]]
+    assert headings[5:9] == ["Question 1 label", "Question 1 mark", "Question 1 max mark", "Question 1 answer"]
+    questions = custom_tests.extract_questions(headings)
+    assert len(questions) == test_template.QUESTIONS and all(q["answer"] is not None for q in questions)
+
+
 def test_report_statuses_and_review(tmp_path):
     master = [dict(zip(MASTER[0][:4], row[:4])) for row in MASTER[1:]]
     output = tmp_path / "report.xlsx"
