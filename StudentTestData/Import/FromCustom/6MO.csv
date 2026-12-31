@@ -1,0 +1,10 @@
+session_id,student_name,participant_id,task_id,task_title,event_type,status,timestamp,answers
+6MO,JP,FTtSrMglmSiL5PfQHvV74o0w,teacher-multiple-choice,Multiple Choice,ACCESSED,started,2026-12-21T18:42:23.536Z,
+6MO,JP,FTtSrMglmSiL5PfQHvV74o0w,teacher-multiple-choice,Multiple Choice,ANSWERED_INCORRECTLY,completed,2026-12-21T18:42:29.046Z,"{""Score"":""0/1"",""1:question"":""what is 2 +2?"",""1"":""✗ 16""}"
+6MO,MP,7Sot9Lma0pC7zuNzfk63UPg3,teacher-multiple-choice,Multiple Choice,ACCESSED,started,2026-12-21T18:43:28.357Z,
+6MO,MP,7Sot9Lma0pC7zuNzfk63UPg3,teacher-multiple-choice,Multiple Choice,ANSWERED_CORRECTLY,completed,2026-12-21T18:43:31.582Z,"{""Score"":""1/1"",""1:question"":""what is 2 +2?"",""1"":""✓ 4""}"
+6MO,MP,7Sot9Lma0pC7zuNzfk63UPg3,teacher-multiple-choice,Multiple Choice,RESET,not_started,2026-12-21T18:44:30.515Z,
+6MO,MP,7Sot9Lma0pC7zuNzfk63UPg3,teacher-multiple-choice,Multiple Choice,ACCESSED,started,2026-12-21T18:44:30.638Z,
+6MO,MP,7Sot9Lma0pC7zuNzfk63UPg3,teacher-multiple-choice,Multiple Choice,ANSWERED_CORRECTLY,completed,2026-12-21T18:44:36.313Z,"{""Score"":""2/2"",""1:question"":""what is 2 +2?"",""1"":""✓ 4"",""2:question"":""what is my name?"",""2"":""✓ mike""}"
+6MO,MP,7Sot9Lma0pC7zuNzfk63UPg3,teacher-questions,Teacher Questions,ACCESSED,started,2026-12-21T18:45:40.918Z,
+6MO,MP,7Sot9Lma0pC7zuNzfk63UPg3,teacher-questions,Teacher Questions,ANSWERED_CORRECTLY,completed,2026-12-21T18:45:46.817Z,"{""1"":""jlajsdljasdlkajs;ldfjas;ldkfjas;ldfkjas;ldfkjal;sdkfalskdjf""}"

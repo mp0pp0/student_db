@@ -76,6 +76,12 @@ if not isinstance(VALID_TEACHER_NAMES, list) or not all(
     raise ValueError("Configuration value 'teacher_names' must be a list of names")
 if not VALID_TEACHER_NAMES:
     raise ValueError("Configuration value 'teacher_names' must contain at least one name")
+# Demo data (make_demo_imports.ps1, demo_student.py) belongs to its own teacher, always available,
+# so it can be imported and shown without touching a real teacher's students.
+DEMO_TEACHER = "DEMO"
+DEMO_FILE_PREFIX = "demo"  # import files of demo data start with this (any case)
+if DEMO_TEACHER not in (name.strip().upper() for name in VALID_TEACHER_NAMES):
+    VALID_TEACHER_NAMES = [*VALID_TEACHER_NAMES, DEMO_TEACHER]
 
 
 def debug_print(message: str) -> None:
@@ -441,10 +447,18 @@ def get_sheet_import_instructions(sheet_name: str) -> dict[str, Any]:
     return merged
 
 
+def is_demo_file(file_path: Path) -> bool:
+    """An import file of made-up demo data (see make_demo_imports.ps1): its name starts with Demo."""
+    return Path(file_path).name.lower().startswith(DEMO_FILE_PREFIX)
+
+
 def import_workbook(file_path: Path = DEFAULT_IMPORT_FILE, teacher_name: str | None = None, delete_scope: str = "teacher", force: bool = False, dry_run: bool = False) -> dict[str, Any]:
     debug_print(f"Starting workbook import: {file_path}")
     if not file_path.exists():
         raise FileNotFoundError(f"Workbook not found: {file_path}")
+    # Demo data always belongs to the DEMO teacher, so it never touches a real teacher's students.
+    if is_demo_file(file_path):
+        teacher_name = DEMO_TEACHER
 
     validate_database_structure()
 

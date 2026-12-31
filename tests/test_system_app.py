@@ -129,6 +129,25 @@ def test_workbook_import_create_preview_and_apply(isolated_app):
     assert json.loads(record[3])["Name"] == "Alice"
 
 
+def test_demo_workbook_is_imported_for_the_demo_teacher_only(isolated_app):
+    real = isolated_app["tmp"] / "students.xlsx"
+    create_workbook(real, [{"SchoolID": "123", "Name": "Alice"}])
+    app.import_workbook(real, "MZP")
+    demo = isolated_app["tmp"] / "Demo_Markbook.xlsx"
+    create_workbook(demo, [{"SchoolID": "DEMO1", "Name": "Demo"}])
+
+    result = app.import_workbook(demo, "MZP")  # whoever is active, demo data goes to DEMO
+    assert (result["created"], result["deleted"]) == (1, 0)
+    app.import_workbook(real, "MZP")  # and a real markbook leaves the demo students alone
+
+    connection = sqlite3.connect(isolated_app["db"])
+    rows = connection.execute("SELECT school_id, teachers_name, status FROM markbook_rows ORDER BY school_id").fetchall()
+    connection.close()
+    assert [(r[0], r[1]) for r in rows] == [("123", "MZP"), ("DEMO1", "DEMO")]
+    assert all(r[2] != "DELETE" for r in rows)
+    assert "DEMO" in app.VALID_TEACHER_NAMES
+
+
 def test_workbook_import_persists_embedded_image(isolated_app):
     workbook_path = isolated_app["tmp"] / "images.xlsx"
     create_workbook(workbook_path, [{"SchoolID": "123", "Name": "Alice"}], with_image=True)
